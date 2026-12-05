@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="zh">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#0b0d10">
+    <title>扳机 TRIGGER · 靶场</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+    <canvas id="game"></canvas>
+
+    <div id="hud" hidden>
+        <div id="crosshair"><i id="ch-t"></i><i id="ch-b"></i><i id="ch-l"></i><i id="ch-r"></i><b></b></div>
+        <div id="hitmarker"><i></i><i></i><i></i><i></i></div>
+        <div id="scope" hidden><div class="ring"></div><i class="h"></i><i class="v"></i><i class="dot"></i></div>
+        <div id="breath" hidden><div id="breath-fill"></div><span>Shift 屏息</span></div>
+        <div id="reload-bar" hidden><div id="reload-fill"></div></div>
+        <div id="hint"></div>
+        <div id="prompt"></div>
+        <div id="dmg-layer"></div>
+        <div id="stats"></div>
+        <div id="drill"></div>
+        <div id="weapon">
+            <div id="slots"></div>
+            <div class="line"><span id="wpn-name"></span><span id="wpn-mode"></span></div>
+            <div class="ammo"><span id="ammo-mag"></span><span id="ammo-res"></span></div>
+        </div>
+        <div id="fps"></div>
+        <div id="help" hidden>
+            <b>操作</b>
+            <div>WASD 移动　Shift 冲刺 / 开镜时屏息　空格 跳　C 蹲</div>
+            <div>左键 射击　右键 开镜　R 换弹</div>
+            <div>1–6 / 滚轮 切枪　Q 切回上一把　F 改装台（室内靶场里）</div>
+            <div>T 清空统计　H 隐藏本说明　Esc 暂停与设置</div>
+        </div>
+    </div>
+
+    <div id="menu">
+        <div class="panel">
+            <h1>扳机 <small>TRIGGER</small></h1>
+            <div id="menu-title-sub" class="sub">靶场 · 射击手感原型</div>
+            <button id="btn-play" class="primary">开始</button>
+            <div class="cols">
+                <div>
+                    <h2>设置</h2>
+                    <div id="settings-body"></div>
+                    <button id="btn-reset">恢复默认</button>
+                </div>
+                <div class="keys">
+                    <h2>操作</h2>
+                    <div><kbd>WASD</kbd> 移动</div>
+                    <div><kbd>Shift</kbd> 冲刺；狙击镜里屏息</div>
+                    <div><kbd>空格</kbd> 跳　<kbd>C</kbd> 蹲</div>
+                    <div><kbd>左键</kbd> 射击　<kbd>右键</kbd> 开镜</div>
+                    <div><kbd>R</kbd> 换弹（弹匣没空时留一发在膛里）</div>
+                    <div><kbd>1</kbd>–<kbd>6</kbd> / 滚轮 切枪　<kbd>Q</kbd> 上一把</div>
+                    <div><kbd>F</kbd> 改装台（室内靶场里，换配件）</div>
+                    <div><kbd>T</kbd> 清空统计　<kbd>H</kbd> 操作说明</div>
+                    <div><kbd>Esc</kbd> 暂停</div>
+                    <h2>靶道</h2>
+                    <div>1 近距离人形靶 · 2 中距离与移动靶</div>
+                    <div>3 反应训练：射击红色钢板开始</div>
+                    <div>4 远距离钢板，50–150 米</div>
+                    <div>右墙的门进室内靶场：5–25 米，后墙有改装台</div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div id="bench" hidden>
+        <div class="panel">
+            <div class="head"><small>改装台</small><span id="bench-title"></span></div>
+            <div id="bench-guns"></div>
+            <div id="bench-slots"></div>
+            <table id="bench-stats"></table>
+            <div class="foot"><span class="dim">拖动转枪 · 滚轮缩放 · 1–6 换枪</span><button id="bench-close" class="primary" type="button">完成 [F]</button></div>
+        </div>
+    </div>
+    <div id="boot">正在加载…</div>
+
+    <script type="module">
+        // three.js is the one ES module; it becomes the global THREE, then the
+        // game's plain scripts load in order (each defines one global).
+        const scripts = [
+            'game_config.js',
+            'core/math.js', 'core/range.js', 'core/player.js', 'core/weapons.js', 'core/targets.js', 'core/sim.js',
+            'render/rig/weapon_anim.js', 'render/rig/fps_camera.js', 'render/rig/viewmodel.js',
+            'render/rig/procgen.js', 'render/rig/sky.js', 'render/rig/post.js',
+            'render/materials.js', 'render/guns.js', 'render/attachments.js', 'render/world_view.js', 'render/fx.js',
+            'ui/sfx_synth.js', 'ui/sfx.js', 'ui/settings.js', 'ui/input.js', 'ui/hud.js', 'ui/app.js'
+        ];
+        const boot = document.getElementById('boot');
+        const fail = msg => { boot.textContent = '加载失败：' + msg; boot.style.color = '#ff8080'; };
+        window.addEventListener('error', e => fail(`${e.message} (${e.filename?.split('/').pop()}:${e.lineno})`));
+        try {
+            window.THREE = await import('./vendor/three/three.module.min.js');
+            const v = Date.now();
+            for (const src of scripts) {
+                await new Promise((resolve, reject) => {
+                    const s = document.createElement('script');
+                    // A file that cannot be fetched almost always means the local server stopped.
+                    s.src = `${src}?v=${v}`; s.onload = resolve;
+                    s.onerror = () => reject(new Error(`${src}（连不上本地服务：请确认 Run-Game.bat 的窗口还开着，然后按 Ctrl+F5 刷新）`));
+                    document.body.appendChild(s);
+                });
+            }
+            App.start();
+            boot.remove();
+        } catch (e) { console.error(e); fail(e.message); }
+    </script>
+</body>
+
+</html>

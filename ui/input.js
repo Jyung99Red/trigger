@@ -1,0 +1,113 @@
+// Keyboard and mouse under pointer lock (raw, unaccelerated mouse where the
+// browser allows it). Quick presses are latched until the next frame reads
+// them, so a click shorter than a frame still fires. Hold/toggle modes for
+// aim, sprint and crouch come from Settings.
+const Input = (() => {
+    const keys = new Set();
+    const edge = { firePressed: false, jump: false, reload: false, swap: false, slot: -1, cycle: 0 };
+    let canvas = null, mouseL = false, mouseR = false, lookX = 0, lookY = 0, rawOk = false;
+    let adsOn = false, sprintOn = false, crouchOn = false, wheelT = 0;
+    let handlers = { onLockChange() {}, onKey() {} };
+
+    const locked = () => document.pointerLockElement === canvas;
+
+    function init(el, h) {
+        canvas = el; handlers = { ...handlers, ...h };
+        window.addEventListener('keydown', e => {
+            if (!locked()) return;
+            if (e.code === 'Space' || e.code === 'Tab' || e.code.startsWith('Arrow')) e.preventDefault();
+            if (e.repeat) return;
+            keys.add(e.code);
+            switch (e.code) {
+                case 'Space': edge.jump = true; break;
+                case 'KeyR': edge.reload = true; break;
+                case 'KeyQ': edge.swap = true; break;
+                case 'Digit1': edge.slot = 0; break;
+                case 'Digit2': edge.slot = 1; break;
+                case 'Digit3': edge.slot = 2; break;
+                case 'Digit4': edge.slot = 3; break;
+                case 'Digit5': edge.slot = 4; break;
+                case 'Digit6': edge.slot = 5; break;
+                case 'ShiftLeft': case 'ShiftRight': if (Settings.get('sprintMode') === 'toggle') sprintOn = !sprintOn; break;
+                case 'KeyC': if (Settings.get('crouchMode') === 'toggle') crouchOn = !crouchOn; break;
+            }
+            handlers.onKey(e.code);
+        });
+        window.addEventListener('keyup', e => keys.delete(e.code));
+        window.addEventListener('blur', () => { keys.clear(); mouseL = mouseR = false; });
+
+        document.addEventListener('mousemove', e => {
+            if (!locked()) return;
+            // Some browsers report a huge jump now and then under pointer lock.
+            const lim = gameConfig.look.spikeCounts;
+            if (Math.abs(e.movementX) > lim || Math.abs(e.movementY) > lim) return;
+            lookX += e.movementX; lookY += e.movementY;
+        });
+        document.addEventListener('mousedown', e => {
+            if (!locked()) return;
+            if (e.button === 0) { mouseL = true; edge.firePressed = true; }
+            if (e.button === 2) { mouseR = true; if (Settings.get('adsMode') === 'toggle') adsOn = !adsOn; }
+        });
+        document.addEventListener('mouseup', e => {
+            if (e.button === 0) mouseL = false;
+            if (e.button === 2) mouseR = false;
+        });
+        document.addEventListener('contextmenu', e => e.preventDefault());
+        window.addEventListener('wheel', e => {
+            if (!locked()) return;
+            const now = performance.now();
+            if (now - wheelT < 90 || !e.deltaY) return;
+            wheelT = now; edge.cycle = e.deltaY > 0 ? 1 : -1;
+        }, { passive: true });
+        document.addEventListener('pointerlockchange', () => {
+            if (!locked()) { keys.clear(); mouseL = mouseR = false; adsOn = sprintOn = false; }
+            handlers.onLockChange(locked());
+        });
+        // A stray Ctrl+W while playing asks before closing the tab.
+        window.addEventListener('beforeunload', e => { if (locked()) { e.preventDefault(); e.returnValue = ''; } });
+    }
+
+    function lock() {
+        try {
+            const p = canvas.requestPointerLock({ unadjustedMovement: true });
+            if (p && p.then) {
+                p.then(() => { rawOk = true; }).catch(() => {
+                    rawOk = false;
+                    try { const q = canvas.requestPointerLock(); if (q && q.catch) q.catch(() => {}); } catch (_) { /* not allowed now */ }
+                });
+            }
+        } catch (_) {
+            try { canvas.requestPointerLock(); } catch (__) { /* not allowed now */ }
+        }
+    }
+    function unlock() { if (locked()) document.exitPointerLock(); }
+
+    // Mouse counts since the last call.
+    function takeLook() { const r = { dx: lookX, dy: lookY }; lookX = lookY = 0; return r; }
+
+    // The input for one simulation step; quick presses are cleared after.
+    function read() {
+        const k = c => keys.has(c);
+        const f = (k('KeyW') ? 1 : 0) - (k('KeyS') ? 1 : 0), s = (k('KeyD') ? 1 : 0) - (k('KeyA') ? 1 : 0);
+        if (sprintOn && f <= 0) sprintOn = false;
+        const shift = k('ShiftLeft') || k('ShiftRight');
+        const inp = {
+            move: { f, s },
+            sprint: Settings.get('sprintMode') === 'toggle' ? sprintOn || (adsHeld() && shift) : shift,
+            crouch: Settings.get('crouchMode') === 'toggle' ? crouchOn : k('KeyC'),
+            ads: adsHeld(),
+            fire: mouseL,
+            firePressed: edge.firePressed, jump: edge.jump, reload: edge.reload, swap: edge.swap, slot: edge.slot, cycle: edge.cycle
+        };
+        edge.firePressed = edge.jump = edge.reload = edge.swap = false; edge.slot = -1; edge.cycle = 0;
+        return inp;
+    }
+    function adsHeld() { return Settings.get('adsMode') === 'toggle' ? adsOn : mouseR; }
+
+    // The game ended a toggle (sprint cancelled by a shot, stood up to sprint, ...).
+    function cancelSprint() { sprintOn = false; }
+    function clearCrouch() { crouchOn = false; }
+    function clearAds() { adsOn = false; }
+
+    return { init, lock, unlock, locked, takeLook, read, cancelSprint, clearCrouch, clearAds, get raw() { return rawOk; } };
+})();

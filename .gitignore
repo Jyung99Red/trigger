@@ -1,0 +1,8 @@
+# Local-only Claude Code settings
+.claude/settings.local.json
+# OS clutter
+Thumbs.db
+Desktop.ini
+.DS_Store
+# Reference videos (local only, large); tools/ref/ is kept
+/ref/

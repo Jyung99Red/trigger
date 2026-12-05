@@ -1,0 +1,18 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "trigger",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "http.server", "8460", "--bind", "127.0.0.1"],
+      "port": 8460
+    },
+    {
+      "name": "trigger-2",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "http.server", "8462", "--bind", "127.0.0.1"],
+      "port": 8462,
+      "autoPort": false
+    }
+  ]
+}
