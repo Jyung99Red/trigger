@@ -22,8 +22,11 @@ the module.
   replaced), `mul` (numbers scaled; `reload` scales both reload times)
   and `shot` (another shot sound)), targets, the range layout (the
   outdoor lanes; the indoor range `hall` behind a door in the right wall;
-  the mod `bench` in it), and `graphics` (sun, sky, fog, shadow box, AO,
-  bloom, colour grade, `indoor` lighting, the low/medium/high presets).
+  the mod `bench` in it), `graphics` (sun, sky, fog, shadow box, AO,
+  bloom, colour grade, `indoor` lighting, the low/medium/high presets)
+  and `audio` (the synth sounds' level, takes and pitch spread; `room`,
+  the indoor range's reverb: rt60 per band, early reflections, its
+  return and each kind of sound's send).
 - `core/` the simulation, no DOM and no three.js. `range.js` boxes and ray
   casts, `player.js` body and movement, `weapons.js` the gun state machine
   (idle / draw / holster / reload / shells / cycle; a reload is timed by
@@ -89,14 +92,19 @@ the module.
   the mod bench with its `display` stand and the spot on it, `fx.js` impacts,
   bullet holes, tracers.
 - `ui/` DOM and input: `input.js` pointer lock (raw input where offered)
-  and latched presses, `sfx.js` procedural sound (WebAudio), `sfx_synth.js`
+  and latched presses, `sfx.js` procedural sound (WebAudio; in the
+  indoor range, `setRoom(view.indoor)`, the sounds' outdoor tails fade
+  out and their sends into a convolver with the room's response fade
+  in), `sfx_synth.js`
   sounds built as sample arrays from recipes (pure maths, also runs in
   Node; the shots and foley of the pistol (G17), M4A1, AKM, MP5, M700
   and M870,
   modelled on reference clips, and indoor-hall rifle shots kept as an
   option, and suppressed shots for the G17, MP5, AKM and M4A1 (no
   reference; the rifles keep the bullet's crack); played
-  by `sfx.js` from buffers rendered at unlock), `hud.js`,
+  by `sfx.js` from buffers rendered at unlock, `render(..., true)` giving
+  the dry sound and its outdoor tail apart; `room` the indoor range's
+  stereo impulse response), `hud.js`,
   `settings.js` (also the fitted parts, kept in localStorage), `app.js`
   (frame loop, events to effects, the foley clock:
   cues of `reload.foley` per reload kind or shell phase and `cycleFoley`
@@ -111,7 +119,7 @@ the module.
   player's own Esc, so the menu closes to a "click or press a key" hint).
 - `tests/` Node tests: `node --test tests/sim.test.cjs tests/anim.test.cjs tests/sfx.test.cjs`
   (the simulation, the reload choreography against the reload marks, and
-  the rendered sounds with the foley tables).
+  the rendered sounds with the foley tables and the indoor room).
 - `ref/` local reference clips for animation and sound (git-ignored, not
   shipped); `ref/README.md` has the source video's path, the times found
   in it and what was measured.

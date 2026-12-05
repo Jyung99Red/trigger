@@ -8,7 +8,8 @@
 //   modes   struck metal, damped sines { at, modes: [[freq, decay, gain]] }
 //   thump   a falling sine { at, f0, f1, sweep, decay, gain }
 // then optional drive (soft saturation keeping the peak, or setting it to
-// norm so every take is as loud: drive 2-3 adds bite), early echoes (band-limited copies: [delay, gain, centre Hz]) and a
+// norm so every take is as loud: drive 2-3 adds bite; crest sets the
+// drive from the first 50 ms's RMS instead of the peak), early echoes (band-limited copies: [delay, gain, centre Hz]) and a
 // reverb tail { rt60, damp (cutoff in the loop), mix, hp (send high-pass) }. Decays are time constants
 // (seconds to fall to 1/e); gains are linear. Each render takes a seed, so
 // variants differ a little (pitch, timing, noise) and repeat exactly.
@@ -59,35 +60,47 @@ const SfxSynth = (() => {
         { k: 'thump', at: 0.016, f0: 100, f1: 55, sweep: 0.04, decay: 0.1, gain: 1.4 },
         { k: 'noise', at: 0.016, type: 'lowpass', f: 140, q: 0.7, attack: 0.02, decay: 0.07, gain: 6, order: 2 }
     ];
-    // The M700 (.308), from its reference clip (the same range): against the
-    // AKM's, a brighter blast (2-8 kHz) and a bigger, longer low boom; outdoors
-    // as for the others, with a longer tail.
+    // The M700 (.308), from its reference clip (1:00:06 on, the same range),
+    // deep, near a blast: shaped against the clip itself (the AKM, which
+    // the other guns are matched through, is brighter than its own clip),
+    // so from 15 to 100 ms 63-250 Hz stand as high against 1 kHz as in the
+    // clip and 2-8 kHz stay low. A punch (120-250 Hz) and a pitched thump,
+    // the same in every take; then a sub boom and a low rumble (90-130 Hz)
+    // swelling over 50-150 ms and rolling on, below the foley's band. The
+    // long layers are filtered twice: one pass leaks noise up to 8 kHz,
+    // which read as fizz in the tail.
     const M700_OUT_LAYERS = [
-        { k: 'noise', at: 0, type: 'highpass', f: 1500, q: 0.7, attack: 0.0002, decay: 0.003, gain: 1.2 },
-        { k: 'noise', at: 0, type: 'bandpass', f: 3500, q: 0.4, attack: 0.0005, decay: 0.035, gain: 5.0 },
-        { k: 'noise', at: 0.001, type: 'bandpass', f: 1500, q: 0.5, attack: 0.001, decay: 0.04, gain: 4.2 },
-        { k: 'noise', at: 0.001, type: 'highpass', f: 5000, q: 0.7, attack: 0.001, decay: 0.03, gain: 0.45 },
-        { k: 'noise', at: 0.001, type: 'bandpass', f: 700, q: 0.4, attack: 0.001, decay: 0.014, gain: 1.0 },
-        { k: 'noise', at: 0.001, type: 'bandpass', f: 230, q: 0.8, attack: 0.0006, decay: 0.03, gain: 18 },
-        { k: 'noise', at: 0.001, type: 'bandpass', f: 140, q: 0.8, attack: 0.0008, decay: 0.03, gain: 24 },
-        { k: 'noise', at: 0.001, type: 'lowpass', f: 1200, q: 0.7, attack: 0.001, decay: 0.025, gain: 1.4 },
-        { k: 'thump', at: 0.004, f0: 120, f1: 58, sweep: 0.04, decay: 0.065, gain: 0.4 },
-        { k: 'noise', at: 0.005, type: 'lowpass', f: 160, q: 0.7, attack: 0.01, decay: 0.06, gain: 1.1, order: 2 }
+        { k: 'noise', at: 0, type: 'highpass', f: 1500, q: 0.7, attack: 0.0002, decay: 0.003, gain: 0.7 },
+        { k: 'noise', at: 0, type: 'bandpass', f: 3500, q: 0.4, attack: 0.0005, decay: 0.022, gain: 3.2 },
+        { k: 'noise', at: 0.001, type: 'bandpass', f: 1300, q: 0.9, attack: 0.001, decay: 0.085, gain: 4.5, order: 2 },
+        { k: 'noise', at: 0.001, type: 'highpass', f: 5000, q: 0.7, attack: 0.001, decay: 0.012, gain: 0.18 },
+        { k: 'noise', at: 0.001, type: 'bandpass', f: 700, q: 0.4, attack: 0.001, decay: 0.05, gain: 3.8, order: 2 },
+        { k: 'noise', at: 0, type: 'bandpass', f: 220, q: 0.7, attack: 0.0006, decay: 0.04, gain: 30, order: 2 },
+        { k: 'noise', at: 0, type: 'bandpass', f: 120, q: 0.8, attack: 0.004, decay: 0.05, gain: 20, order: 2 },
+        { k: 'noise', at: 0.003, type: 'bandpass', f: 450, q: 0.5, attack: 0.004, decay: 0.1, gain: 5.5, order: 2 },
+        { k: 'thump', at: 0.006, f0: 130, f1: 55, sweep: 0.025, decay: 0.07, gain: 1.5 },
+        { k: 'thump', at: 0.006, f0: 100, f1: 45, sweep: 0.06, decay: 0.13, gain: 0.6 },
+        { k: 'noise', at: 0.03, type: 'lowpass', f: 90, q: 0.7, attack: 0.11, decay: 0.2, gain: 6, order: 2 },
+        { k: 'noise', at: 0.01, type: 'bandpass', f: 130, q: 0.8, attack: 0.04, decay: 0.12, gain: 7, order: 2 }
     ];
-    // The M870 (12 gauge), from its reference clip (the same range): against
-    // the AKM's, a darker start with a big low boom (63-250 Hz) in the first
-    // 15 ms, then a longer broad blast and a bigger tail.
+    // The M870 (12 gauge), from its reference clip (07:21 on, the same
+    // range), deep as the M700: the low end centred higher (125 Hz rather
+    // than 63), a mid blast (0.5-1 kHz) from the start, the highs coming
+    // 10-20 ms later and kept low, then the same sub boom and rumble,
+    // louder.
     const M870_OUT_LAYERS = [
-        { k: 'noise', at: 0, type: 'highpass', f: 1500, q: 0.7, attack: 0.0002, decay: 0.002, gain: 0.2 },
-        { k: 'noise', at: 0.012, type: 'bandpass', f: 3200, q: 0.4, attack: 0.008, decay: 0.022, gain: 4.2 },
-        { k: 'noise', at: 0.014, type: 'highpass', f: 5000, q: 0.7, attack: 0.008, decay: 0.02, gain: 0.5 },
-        { k: 'noise', at: 0, type: 'bandpass', f: 650, q: 0.35, attack: 0.001, decay: 0.03, gain: 5.0 },
-        { k: 'noise', at: 0.001, type: 'bandpass', f: 1500, q: 0.5, attack: 0.002, decay: 0.05, gain: 3.0 },
-        { k: 'noise', at: 0, type: 'bandpass', f: 200, q: 0.6, attack: 0.0005, decay: 0.035, gain: 20 },
-        { k: 'noise', at: 0, type: 'bandpass', f: 110, q: 0.7, attack: 0.0005, decay: 0.04, gain: 32 },
-        { k: 'noise', at: 0.001, type: 'lowpass', f: 1200, q: 0.7, attack: 0.001, decay: 0.04, gain: 1.6 },
-        { k: 'thump', at: 0.001, f0: 130, f1: 45, sweep: 0.03, decay: 0.07, gain: 1.2 },
-        { k: 'noise', at: 0.004, type: 'lowpass', f: 150, q: 0.7, attack: 0.01, decay: 0.07, gain: 2.0, order: 2 }
+        { k: 'noise', at: 0, type: 'highpass', f: 1500, q: 0.7, attack: 0.0002, decay: 0.002, gain: 0.25 },
+        { k: 'noise', at: 0, type: 'bandpass', f: 700, q: 0.4, attack: 0.0006, decay: 0.03, gain: 6, order: 2 },
+        { k: 'noise', at: 0.001, type: 'bandpass', f: 1300, q: 0.9, attack: 0.002, decay: 0.085, gain: 3.2, order: 2 },
+        { k: 'noise', at: 0.011, type: 'bandpass', f: 3500, q: 0.5, attack: 0.006, decay: 0.02, gain: 3.2 },
+        { k: 'noise', at: 0.012, type: 'highpass', f: 5000, q: 0.7, attack: 0.006, decay: 0.01, gain: 0.35 },
+        { k: 'noise', at: 0, type: 'bandpass', f: 180, q: 0.7, attack: 0.0008, decay: 0.035, gain: 17, order: 2 },
+        { k: 'noise', at: 0, type: 'bandpass', f: 120, q: 1.0, attack: 0.001, decay: 0.012, gain: 20, order: 2 },
+        { k: 'noise', at: 0.002, type: 'bandpass', f: 380, q: 0.5, attack: 0.004, decay: 0.09, gain: 4.5, order: 2 },
+        { k: 'thump', at: 0.001, f0: 130, f1: 70, sweep: 0.03, decay: 0.06, gain: 1.3 },
+        { k: 'thump', at: 0.006, f0: 100, f1: 45, sweep: 0.06, decay: 0.14, gain: 0.3 },
+        { k: 'noise', at: 0.03, type: 'lowpass', f: 90, q: 0.7, attack: 0.12, decay: 0.2, gain: 7.5, order: 2 },
+        { k: 'noise', at: 0.01, type: 'bandpass', f: 130, q: 0.8, attack: 0.04, decay: 0.12, gain: 7, order: 2 }
     ];
     // The G17 (9 mm pistol), from the long showcase clip (the same range as
     // the AKM): against the AKM's, a short, tight low punch in the first
@@ -235,24 +248,23 @@ const SfxSynth = (() => {
             reverb: { rt60: 1.4, damp: 2800, mix: 0.4, hp: 150 },
             gain: 0.6
         },
-        // Outdoors like the rifles, the tail a little longer for the .308
-        // (the clip's strong reflections, from its hall, rattled on under the bolt).
+        // Outdoors like the rifles, heavier than the AKM: as loud a peak but
+        // a louder first 50 ms and a far fuller 50-150 ms, driven hard
+        // (crest: every take as loud), the far echoes soft and dark. From
+        // 0.25 s everything above 250 Hz is 25 dB under the peak, clear of
+        // the bolt and the pump (the clip's strong reflections, from its
+        // hall, rattled on under them); only the low rumble rolls on.
         m700Shot: {
-            layers: M700_OUT_LAYERS, drive: 1.6,
-            echoes: [[0.21, 0.24, 900], [0.48, 0.12, 600]],
-            reverb: { rt60: 1.6, damp: 3000, mix: 0.42, hp: 120 },
-            gain: 0.28
+            layers: M700_OUT_LAYERS, drive: 2.6, norm: 3, crest: 3.8,
+            echoes: [[0.21, 0.1, 600], [0.48, 0.07, 450]],
+            reverb: { rt60: 1.5, damp: 1500, mix: 0.25, hp: 250 },
+            gain: 0.68
         },
-        // Outdoors like the rifles: two faint far echoes and a short tail
-        // (the clip's run of strong reflections is its hall; copied here they
-        // rattled on under the pump).
         m870Shot: {
-            layers: M870_OUT_LAYERS, drive: 2,
-            echoes: [[0.21, 0.24, 800], [0.48, 0.12, 500]],
-            reverb: { rt60: 1.4, damp: 3000, mix: 0.4, hp: 100 },
-            // Its takes vary more than the rifles' (the low boom is noise):
-            // the game's three average about the AKM's peak.
-            gain: 0.3
+            layers: M870_OUT_LAYERS, drive: 2.6, norm: 3, crest: 3.8,
+            echoes: [[0.21, 0.1, 500], [0.48, 0.07, 400]],
+            reverb: { rt60: 1.5, damp: 1400, mix: 0.25, hp: 150 },
+            gain: 0.68
         },
         akmShotHall: {
             layers: AKM_LAYERS,
@@ -1007,8 +1019,12 @@ const SfxSynth = (() => {
         }
     }
 
-    // Renders a sound: a Float32Array at sample rate sr. Unknown names give null.
-    function render(name, sr = 48000, seed = 1) {
+    // Renders a sound: a Float32Array at sample rate sr. Unknown names give
+    // null. With parts, { dry, tail } instead, which sum to the same: the
+    // sound itself (cut where it falls silent) and its own room, the echoes
+    // and the reverb (null if it has none), so a player can swap that room
+    // for another (ui/sfx.js indoors).
+    function render(name, sr = 48000, seed = 1, parts = false) {
         const S = SOUNDS[name];
         if (!S) return null;
         const rnd = rng(seed * 7919 + name.length);
@@ -1025,18 +1041,86 @@ const SfxSynth = (() => {
         // Drive: soft saturation of the dry sound that keeps its peak (bite
         // and loudness, as in a hot recording).
         // With norm the driven peak is norm instead, so every take is as loud.
+        // With crest the drive is set from the first 50 ms's RMS (times
+        // crest) rather than the sample peak: a take whose noise happens to
+        // spike saturates the spike instead of coming out quieter, so the
+        // body of every take is as loud too.
         if (S.drive) {
             let pk = 0;
             for (let i = 0; i < n; i++) pk = Math.max(pk, Math.abs(dry[i]));
+            if (S.crest) {
+                const m = Math.min(n, Math.round(0.05 * sr));
+                let e = 0;
+                for (let i = 0; i < m; i++) e += dry[i] * dry[i];
+                pk = S.crest * Math.sqrt(e / m);
+            }
             const d = S.drive, k = (S.norm || pk) / Math.tanh(d);
             if (pk > 0) for (let i = 0; i < n; i++) dry[i] = Math.tanh(d * dry[i] / pk) * k;
         }
-        const out = Float32Array.from(dry);
-        if (S.echoes) addEchoes(out, dry, S.echoes, sr);
-        if (S.reverb) addReverb(out, dry, S.reverb, sr);
         const g = S.gain === undefined ? 1 : S.gain;
-        if (g !== 1) for (let i = 0; i < n; i++) out[i] *= g;
-        return out;
+        let tail = null;
+        if (S.echoes || S.reverb) {
+            tail = new Float32Array(n);
+            if (S.echoes) addEchoes(tail, dry, S.echoes, sr);
+            if (S.reverb) addReverb(tail, dry, S.reverb, sr);
+        }
+        if (!parts) {
+            if (tail) for (let i = 0; i < n; i++) dry[i] += tail[i];
+            if (g !== 1) for (let i = 0; i < n; i++) dry[i] *= g;
+            return dry;
+        }
+        let end = n;
+        while (end > 1 && Math.abs(dry[end - 1]) < 1e-6) end--;
+        const d = dry.slice(0, end);
+        if (g !== 1) {
+            for (let i = 0; i < end; i++) d[i] *= g;
+            if (tail) for (let i = 0; i < n; i++) tail[i] *= g;
+        }
+        return { dry: d, tail };
     }
-    return { render, has: name => !!SOUNDS[name], get names() { return Object.keys(SOUNDS); } };
+
+    // A room as a stereo impulse response, for a player to convolve sends
+    // with (ui/sfx.js: the indoor range, gameConfig.audio.room): a diffuse
+    // tail of noise in three bands (under 300 Hz, 300 Hz-2.5 kHz, over
+    // 2.5 kHz, levels R.bands) that builds up over R.rise s from
+    // R.predelay and dies away in each band's R.rt60, scaled so each
+    // channel's energy is about 1; then early reflections [delay s, gain,
+    // pan -1 left to 1 right, surface lowpass Hz], each a copy of the sound
+    // itself at that gain (the direct sound being 1), duller and without
+    // its lowest octaves.
+    function room(R, sr = 48000, seed = 1) {
+        const rnd = rng(seed * 7919 + 4), tmax = R.predelay + Math.max(...R.rt60) * 1.1, n = Math.ceil(tmax * sr);
+        const ch = [new Float32Array(n), new Float32Array(n)];
+        const bands = [biquad('lowpass', 300, 0.7, sr), biquad('bandpass', 870, 0.4, sr), biquad('highpass', 2500, 0.7, sr)];
+        // The lowest band starts at 90 Hz: a sub boom ringing on in the room is mud.
+        const sub = biquad('highpass', 90, 0.7, sr), at = Math.round(R.predelay * sr), x = new Float32Array(n);
+        for (const out of ch) {
+            for (let b = 0; b < 3; b++) {
+                for (let i = 0; i < n; i++) x[i] = rnd() * 2 - 1;
+                filter(x, bands[b]); filter(x, bands[b]);
+                if (b === 0) filter(x, sub);
+                const tau = R.rt60[b] / 6.91;
+                for (let i = at; i < n; i++) { const t = (i - at) / sr; out[i] += x[i] * (1 - Math.exp(-t / R.rise)) * Math.exp(-t / tau) * R.bands[b]; }
+            }
+        }
+        // Tail to unit energy (per channel, on average), then the reflections on top.
+        let e = 0;
+        for (const out of ch) for (let i = 0; i < n; i++) e += out[i] * out[i];
+        const k = 1 / Math.sqrt(e / 2);
+        for (const out of ch) for (let i = 0; i < n; i++) out[i] *= k;
+        ch.forEach((out, c) => {
+            for (const [d, g, pan, f] of R.early) {
+                // An impulse through the surface's lowpass, panned at equal
+                // power; high-passed at 150 Hz, as within 15 ms the reflected
+                // low boom would pile onto the shot's own and lift its peak.
+                const w = Math.sqrt(1 + (c ? pan : -pan)), i0 = Math.round(d * sr), m = Math.round(0.012 * sr), y = new Float32Array(m);
+                y[0] = 1;
+                filter(y, biquad('lowpass', f, 0.7, sr));
+                filter(y, biquad('highpass', 150, 0.7, sr));
+                for (let i = 0; i < m && i0 + i < n; i++) out[i0 + i] += y[i] * g * w;
+            }
+        });
+        return ch;
+    }
+    return { render, room, has: name => !!SOUNDS[name], get names() { return Object.keys(SOUNDS); } };
 })();

@@ -1,9 +1,14 @@
 // Procedural sound with WebAudio, no sound files: layered gunshots (snap,
 // crack, body, low punch, mechanism, tail into an outdoor reverb with the
 // range walls' slap-back), reload and handling foley, footsteps, and hit
-// feedback. Sounds downrange arrive late, at the speed of sound.
+// feedback. Sounds downrange arrive late, at the speed of sound. In the
+// indoor range (setRoom) the outdoor tails fade out and each sound's send
+// into the room's reverb (SfxSynth.room, gameConfig.audio.room) fades in.
 const Sfx = (() => {
     let ctx = null, master = null, gunBus = null, revIn = null, noiseBuf = null, volume = 0.8;
+    // The room: roomIn (the sends, times how far indoors) into its
+    // convolver; outdoor (one minus that) on the outdoor tails and reverb.
+    let roomIn = null, outdoor = null, roomK = 0, roomBuilt = false;
     const SPEED_OF_SOUND = 343;
 
     function unlock() {
@@ -21,6 +26,9 @@ const Sfx = (() => {
         const curve = new Float32Array(1024);
         for (let i = 0; i < 1024; i++) { const x = i / 511.5 - 1; curve[i] = Math.tanh(x * 1.8) / Math.tanh(1.8); }
         gunBus.curve = curve; gunBus.connect(master);
+        outdoor = ctx.createGain(); outdoor.gain.value = 1 - roomK; outdoor.connect(master);
+        roomIn = ctx.createGain(); roomIn.gain.value = roomK;
+        buildRoom();
 
         // Outdoor reverb: a short diffuse tail plus reflections off the range walls.
         const sr = ctx.sampleRate, len = Math.floor(sr * 2.2), ir = ctx.createBuffer(2, len, sr);
@@ -36,7 +44,7 @@ const Sfx = (() => {
         const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2600;
         const rg = ctx.createGain(); rg.gain.value = 0.55;
         revIn = ctx.createGain();
-        revIn.connect(conv); conv.connect(lp); lp.connect(rg); rg.connect(master);
+        revIn.connect(conv); conv.connect(lp); lp.connect(rg); rg.connect(outdoor);
 
         noiseBuf = ctx.createBuffer(1, sr * 2, sr);
         const nd = noiseBuf.getChannelData(0);
@@ -46,18 +54,49 @@ const Sfx = (() => {
     function setVolume(v) { volume = v; if (master) master.gain.value = v; }
     const ready = () => ctx && ctx.state === 'running';
 
+    // The room's reverb, once both the audio and the room's numbers are here.
+    function buildRoom() {
+        if (roomBuilt || !ctx || !syn.room) return;
+        roomBuilt = true;
+        const R = syn.room, ir = SfxSynth.room(R, ctx.sampleRate), b = ctx.createBuffer(2, ir[0].length, ctx.sampleRate);
+        b.copyToChannel(ir[0], 0); b.copyToChannel(ir[1], 1);
+        const conv = ctx.createConvolver(); conv.normalize = false; conv.buffer = b;
+        const g = ctx.createGain(); g.gain.value = R.level;
+        roomIn.connect(conv); conv.connect(g); g.connect(master);
+    }
+    // How far into the indoor range the listener is, 0 (outside) to 1.
+    function setRoom(k) {
+        if (k === roomK || Math.abs(k - roomK) < 1e-3 && k > 0 && k < 1) return;
+        roomK = k;
+        if (!ctx) return;
+        roomIn.gain.setTargetAtTime(k, ctx.currentTime, 0.05);
+        outdoor.gain.setTargetAtTime(1 - k, ctx.currentTime, 0.05);
+    }
+    // A sound's share of the room: a kind of sound in audio.room.send, or a
+    // number. Nothing is sent outdoors, so the convolver idles there.
+    function send(from, kind) {
+        const amt = roomK > 1e-3 && syn.room ? (typeof kind === 'number' ? kind : syn.room.send[kind] || 0) : 0;
+        if (!amt) return;
+        const s = ctx.createGain(); s.gain.value = amt;
+        from.connect(s); s.connect(roomIn);
+    }
+
     // Sounds rendered from recipes (ui/sfx_synth.js) into buffers, a few
     // takes of each so repeats differ. preload() names them; they render
     // after unlock, one take per task so the page never stalls for long.
-    // They carry their own room, so they go straight to the master.
+    // They carry their own outdoor room (echoes and reverb), kept apart from
+    // the sound itself so that it can give way to the indoor one.
     const takes = {}, wanted = [];
-    let syn = { level: 1, takes: 3, pitch: 0 };
-    function renderTake(name) {
-        const list = takes[name] || (takes[name] = []);
-        const x = SfxSynth.render(name, ctx.sampleRate, list.length + 1);
+    let syn = { level: 1, takes: 3, pitch: 0, room: null };
+    function buffer(x) {
         const b = ctx.createBuffer(1, x.length, ctx.sampleRate);
         b.copyToChannel(x, 0);
-        list.push(b);
+        return b;
+    }
+    function renderTake(name) {
+        const list = takes[name] || (takes[name] = []);
+        const p = SfxSynth.render(name, ctx.sampleRate, list.length + 1, true);
+        list.push({ dry: buffer(p.dry), tail: p.tail && buffer(p.tail) });
         return list;
     }
     function drain() {
@@ -70,26 +109,40 @@ const Sfx = (() => {
     function preload(names, opts = {}) {
         syn = Object.assign(syn, opts);
         for (const n of names) if (SfxSynth.has(n) && !wanted.includes(n)) wanted.push(n);
-        if (ctx) setTimeout(drain, 0);
+        if (ctx) { buildRoom(); setTimeout(drain, 0); }
     }
-    function play(name, { db = 0, delay = 0 } = {}) {
+    // room: the sound's kind for the room's sends (audio.room.send).
+    function play(name, { db = 0, delay = 0, room = 'foley' } = {}) {
         if (!ready() || !SfxSynth.has(name)) return;
         const list = takes[name] && takes[name].length ? takes[name] : renderTake(name);
+        const take = list[Math.floor(Math.random() * list.length)], t = ctx.currentTime + 0.003 + Math.max(0, delay);
+        const rate = syn.pitch ? 1 + (Math.random() * 2 - 1) * syn.pitch : 1, vol = syn.level * Math.pow(10, db / 20);
         const src = ctx.createBufferSource();
-        src.buffer = list[Math.floor(Math.random() * list.length)];
-        if (syn.pitch) src.playbackRate.value = 1 + (Math.random() * 2 - 1) * syn.pitch;
-        const g = ctx.createGain(); g.gain.value = syn.level * Math.pow(10, db / 20);
+        src.buffer = take.dry; src.playbackRate.value = rate;
+        const g = ctx.createGain(); g.gain.value = vol;
         src.connect(g); g.connect(master);
-        src.start(ctx.currentTime + 0.003 + Math.max(0, delay));
+        send(g, room);
+        src.start(t);
+        // The outdoor tail, unless all the way indoors.
+        if (take.tail && roomK < 0.999) {
+            const ts = ctx.createBufferSource();
+            ts.buffer = take.tail; ts.playbackRate.value = rate;
+            const tg = ctx.createGain(); tg.gain.value = vol;
+            ts.connect(tg); tg.connect(outdoor);
+            ts.start(t);
+        }
     }
 
-    // A gain node into `to` (master by default), panned, with optional reverb send.
-    function out(vol = 1, { pan = 0, rev = 0, to = null } = {}) {
+    // A gain node into `to` (master by default), panned, with optional
+    // outdoor reverb send, and its share of the room (room: a kind of sound
+    // in audio.room.send, or a number; 0 for what only the player hears).
+    function out(vol = 1, { pan = 0, rev = 0, to = null, room = 'world' } = {}) {
         const g = ctx.createGain(); g.gain.value = vol;
         let node = g;
         if (pan && ctx.createStereoPanner) { const p = ctx.createStereoPanner(); p.pan.value = pan; g.connect(p); node = p; }
         node.connect(to || master);
         if (rev) { const s = ctx.createGain(); s.gain.value = rev; g.connect(s); s.connect(revIn); }
+        send(node, room);
         return g;
     }
     function noise(dest, t, dur, { type = 'bandpass', freq = 1000, q = 1, gain = 1, attack = 0.002, sweep = 0, rate = 1 } = {}) {
@@ -128,7 +181,7 @@ const Sfx = (() => {
     function gun(kind) {
         if (!ready()) return;
         const p = GUN[kind] || GUN.m4a1, t = ctx.currentTime + 0.003, k = 0.96 + Math.random() * 0.08;
-        const d = out(p.gain, { rev: p.rev, to: gunBus });
+        const d = out(p.gain, { rev: p.rev, to: gunBus, room: 'shot' });
         noise(d, t, 0.008, { type: 'highpass', freq: 5500, gain: 0.9, attack: 0.0005 });
         noise(d, t, 0.045, { freq: p.crack * k, q: 0.9, gain: 0.85, attack: 0.0008 });
         noise(d, t, p.bodyDur, { type: 'lowpass', freq: p.body * k, gain: 1.0, sweep: p.body * 0.35, attack: 0.001 });
@@ -139,7 +192,7 @@ const Sfx = (() => {
     }
     function dry() {
         if (!ready()) return;
-        const t = ctx.currentTime, d = out(0.5);
+        const t = ctx.currentTime, d = out(0.5, { room: 'foley' });
         clack(d, t, 3800, 0.5, 0.02);
         clack(d, t + 0.03, 2400, 0.25, 0.015);
     }
@@ -148,7 +201,7 @@ const Sfx = (() => {
     // Pump: rack back (fwd false) and slam home (fwd true).
     function pump(fwd) {
         if (!ready()) return;
-        const t = ctx.currentTime, d = out(0.7);
+        const t = ctx.currentTime, d = out(0.7, { room: 'foley' });
         if (!fwd) {
             noise(d, t, 0.09, { freq: 1500, q: 1.6, gain: 0.45, sweep: 900 });
             clack(d, t + 0.06, 1900, 0.75, 0.04);
@@ -163,7 +216,7 @@ const Sfx = (() => {
     // down into a magazine through the open bolt: a brighter, smaller click.
     function shellIn(round) {
         if (!ready()) return;
-        const t = ctx.currentTime, d = out(0.55);
+        const t = ctx.currentTime, d = out(0.55, { room: 'foley' });
         if (round) {
             noise(d, t, 0.03, { freq: 4200, q: 3, gain: 0.25, sweep: 2600 });
             clack(d, t + 0.03, 5200, 0.45, 0.015);
@@ -176,13 +229,13 @@ const Sfx = (() => {
     }
     function magOut(kind) {
         if (!ready()) return;
-        const t = ctx.currentTime, d = out(0.55), pistol = kind === 'pistol';
+        const t = ctx.currentTime, d = out(0.55, { room: 'foley' }), pistol = kind === 'pistol';
         clack(d, t, pistol ? 4200 : 3200, 0.45);
         noise(d, t + 0.02, 0.12, { freq: 1800, q: 1.5, gain: 0.25, sweep: 700 });
     }
     function magIn(kind) {
         if (!ready()) return;
-        const t = ctx.currentTime, d = out(0.65), pistol = kind === 'pistol';
+        const t = ctx.currentTime, d = out(0.65, { room: 'foley' }), pistol = kind === 'pistol';
         noise(d, t, 0.06, { freq: 1500, q: 1.2, gain: 0.2, sweep: 2600 });
         clack(d, t + 0.05, pistol ? 3600 : 2600, 0.7, 0.035);
         tone(d, t + 0.05, 0.06, { freq: 180, to: 90, gain: 0.35 });
@@ -190,66 +243,66 @@ const Sfx = (() => {
     }
     function bolt(kind) {
         if (!ready()) return;
-        const t = ctx.currentTime, d = out(0.65), pistol = kind === 'pistol';
+        const t = ctx.currentTime, d = out(0.65, { room: 'foley' }), pistol = kind === 'pistol';
         if (!pistol) { noise(d, t, 0.07, { freq: 2200, q: 2, gain: 0.3, sweep: 3600 }); clack(d, t + 0.06, 2900, 0.55); }
         clack(d, t + (pistol ? 0 : 0.11), pistol ? 3300 : 2300, 0.8, 0.04);
         tone(d, t + (pistol ? 0 : 0.11), 0.05, { freq: 220, to: 110, gain: 0.3 });
     }
     function cycleBack() {
         if (!ready()) return;
-        const t = ctx.currentTime, d = out(0.6);
+        const t = ctx.currentTime, d = out(0.6, { room: 'foley' });
         clack(d, t, 2600, 0.45);
         noise(d, t + 0.02, 0.08, { freq: 2000, q: 2, gain: 0.3, sweep: 1200 });
         clack(d, t + 0.1, 3400, 0.3, 0.02);
     }
     function cycleFwd() {
         if (!ready()) return;
-        const t = ctx.currentTime, d = out(0.6);
+        const t = ctx.currentTime, d = out(0.6, { room: 'foley' });
         noise(d, t, 0.07, { freq: 1400, q: 2, gain: 0.3, sweep: 2400 });
         clack(d, t + 0.07, 2200, 0.7, 0.04);
         clack(d, t + 0.13, 3000, 0.4, 0.02);
     }
     function holster() {
         if (!ready()) return;
-        const t = ctx.currentTime, d = out(0.35);
+        const t = ctx.currentTime, d = out(0.35, { room: 'foley' });
         noise(d, t, 0.18, { type: 'lowpass', freq: 900, gain: 0.35, attack: 0.04 });
         clack(d, t + 0.08, 3000, 0.12, 0.02);
     }
     function draw(kind) {
         if (!ready()) return;
-        const t = ctx.currentTime, d = out(0.45);
+        const t = ctx.currentTime, d = out(0.45, { room: 'foley' });
         noise(d, t, 0.16, { type: 'lowpass', freq: 1100, gain: 0.35, attack: 0.03 });
         clack(d, t + 0.1, kind === 'pistol' ? 3800 : 2800, 0.3, 0.025);
         clack(d, t + 0.16, 4500, 0.12, 0.015);
     }
     function ads(on) {
         if (!ready()) return;
-        const t = ctx.currentTime, d = out(0.22);
+        const t = ctx.currentTime, d = out(0.22, { room: 'foley' });
         noise(d, t, on ? 0.12 : 0.1, { type: 'lowpass', freq: on ? 1300 : 900, gain: 0.35, attack: 0.03 });
         if (on) clack(d, t + 0.07, 3600, 0.06, 0.012);
     }
     function step(sprint) {
         if (!ready()) return;
-        const t = ctx.currentTime, d = out(sprint ? 0.32 : 0.22, { pan: (Math.random() - 0.5) * 0.2 });
+        const t = ctx.currentTime, d = out(sprint ? 0.32 : 0.22, { pan: (Math.random() - 0.5) * 0.2, room: 'foley' });
         noise(d, t, sprint ? 0.09 : 0.07, { type: 'lowpass', freq: 600 + Math.random() * 300, gain: 0.8 });
         noise(d, t, 0.03, { freq: 2600 + Math.random() * 900, q: 2, gain: 0.18 });
         if (sprint) clack(d, t + 0.02, 3800, 0.04, 0.015);
     }
     function jump() {
         if (!ready()) return;
-        const t = ctx.currentTime, d = out(0.3);
+        const t = ctx.currentTime, d = out(0.3, { room: 'foley' });
         noise(d, t, 0.12, { type: 'lowpass', freq: 800, gain: 0.5, attack: 0.02 });
     }
     function land(speed) {
         if (!ready()) return;
-        const t = ctx.currentTime, k = Math.min(1, speed / 7), d = out(0.3 + 0.4 * k);
+        const t = ctx.currentTime, k = Math.min(1, speed / 7), d = out(0.3 + 0.4 * k, { room: 'foley' });
         noise(d, t, 0.12, { type: 'lowpass', freq: 500, gain: 0.9 });
         tone(d, t, 0.1, { freq: 90, to: 45, gain: 0.5 * k + 0.1 });
         clack(d, t + 0.02, 3200, 0.08, 0.02);
     }
     function breath(kind) {
         if (!ready()) return;
-        const t = ctx.currentTime, d = out(kind === 'gasp' ? 0.4 : 0.22);
+        const t = ctx.currentTime, d = out(kind === 'gasp' ? 0.4 : 0.22, { room: 'foley' });
         const dur = kind === 'in' ? 0.35 : kind === 'out' ? 0.5 : 0.9;
         noise(d, t, dur, { freq: kind === 'in' ? 1800 : 1200, q: 0.8, gain: 0.5, attack: dur * 0.4, sweep: kind === 'in' ? 2600 : 700 });
     }
@@ -257,7 +310,7 @@ const Sfx = (() => {
     // Hit feedback (the shooter's ears: no delay).
     function hitmark(zone, kill) {
         if (!ready()) return;
-        const t = ctx.currentTime, d = out(0.5);
+        const t = ctx.currentTime, d = out(0.5, { room: 0 });
         noise(d, t, 0.03, { freq: 3400, q: 3, gain: 0.55 });
         tone(d, t, 0.04, { type: 'triangle', freq: 1800, gain: 0.12 });
         if (zone === 'head') {
@@ -294,12 +347,12 @@ const Sfx = (() => {
         if (up) { noise(d, t, 0.15, { freq: 900, q: 3, gain: 0.3, sweep: 1400 }); clack(d, t + 0.13, 1600, 0.4); }
         else clack(d, t, 900, 0.6, 0.06);
     }
-    function beep(freq, dur = 0.12) {
+    function beep(freq, dur = 0.12, room = 'world') {
         if (!ready()) return;
-        const t = ctx.currentTime, d = out(0.3);
+        const t = ctx.currentTime, d = out(0.3, { room });
         tone(d, t, dur, { type: 'square', freq, gain: 0.25, attack: 0.004 });
     }
-    function ui() { beep(1400, 0.04); }
+    function ui() { beep(1400, 0.04, 0); }
 
-    return { get state() { return ctx ? ctx.state : 'none'; }, unlock, setVolume, preload, play, gun, dry, pump, shellIn, magOut, magIn, bolt, cycleBack, cycleFwd, holster, draw, ads, step, jump, land, breath, hitmark, impact, popup, beep, ui };
+    return { get state() { return ctx ? ctx.state : 'none'; }, get room() { return roomK; }, unlock, setVolume, setRoom, preload, play, gun, dry, pump, shellIn, magOut, magIn, bolt, cycleBack, cycleFwd, holster, draw, ads, step, jump, land, breath, hitmark, impact, popup, beep, ui };
 })();

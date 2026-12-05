@@ -499,7 +499,28 @@ const gameConfig = {
     // foley): their level into the mix (the pistol's shot peaks at 2.3 as
     // rendered, the foley sits under it as in the reference clip), takes of
     // each so repeats differ, and the random pitch spread per play.
-    audio: { synthLevel: 0.38, takes: 3, pitch: 0.02 },
+    audio: { synthLevel: 0.38, takes: 3, pitch: 0.02,
+        // The indoor range's room (SfxSynth.room, convolved in ui/sfx.js):
+        // going in (view.indoor, 0 to 1) fades the sends up and the
+        // outdoor tails baked into the shots out. From range.hall, 20 x 43
+        // x 4 m, painted block walls, a concrete floor and an acoustic
+        // ceiling, heard from a booth on the firing line: rt60 per band
+        // (under 300 Hz, the mids, over 2.5 kHz), the tail's band levels,
+        // early reflections [delay s, gain, pan -1 left to 1 right, surface
+        // lowpass Hz] off the booth's bench, the floor, the dividers, the
+        // ceiling, the left and right walls, the back wall and the far end
+        // (sand trap); level is the return, send each kind of sound's share
+        // (shot: the shots; foley: reload, handling and the player's steps
+        // and breath; world: impacts, pop-ups and the drill's beeps; hit
+        // markers and menu clicks stay dry).
+        room: {
+            predelay: 0.003, rise: 0.012, rt60: [1.6, 1.4, 0.8], bands: [0.4, 0.8, 0.4],
+            early: [[0.004, 0.2, 0, 2000], [0.0095, 0.3, 0, 2500], [0.0145, 0.2, -0.7, 3000], [0.0147, 0.2, 0.7, 3000],
+                [0.015, 0.06, 0, 900], [0.044, 0.12, -0.85, 3000], [0.073, 0.1, 0.85, 3000], [0.082, 0.09, 0, 2500],
+                [0.12, 0.06, -0.4, 1800], [0.175, 0.04, 0, 1000]],
+            level: 0.7, send: { shot: 1, foley: 0.4, world: 0.5 }
+        }
+    },
     // An empty gun reloads by itself after this long (trigger released or not).
     autoReload: 0.2,
     // A new spray starts after this long without a shot.

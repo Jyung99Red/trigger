@@ -152,8 +152,10 @@ const App = (() => {
         if (bench) benchView(dt, W / H);
         view.camera.updateMatrixWorld();
         view.update(world, dt);
-        // Indoors the gun's sun gives way to the lamps overhead.
+        // Indoors the gun's sun gives way to the lamps overhead, and the
+        // sounds' outdoor tails to the room's reverb.
         const G = cfg.graphics, k = view.indoor, K = G.indoor.gunKey;
+        Sfx.setRoom(k);
         keyDir.fromArray(G.sun.dir).normalize().lerp(tmpV.fromArray(K.dir).normalize(), k);
         vm.setLighting({ dir: keyDir.toArray(keyArr), color: keyCol.set(G.sun.color).lerp(tmpCol.set(K.color), k), intensity: M.lerp(G.sun.intensity, K.intensity, k),
             envIntensity: M.lerp(G.gun.env, G.indoor.gunEnv, k), fill: M.lerp(G.gun.fill, G.indoor.gunFill, k) });
@@ -208,7 +210,7 @@ const App = (() => {
             if (def.cycleFoley) for (const c of def.cycleFoley) names.push(c[2]);
         }
         const A = cfg.audio;
-        Sfx.preload(names, { level: A.synthLevel, takes: A.takes, pitch: A.pitch });
+        Sfx.preload(names, { level: A.synthLevel, takes: A.takes, pitch: A.pitch, room: A.room });
     }
 
     // Foley (game_config.js): cues [anchor, seconds from it, sound, dB] on
@@ -261,7 +263,7 @@ const App = (() => {
                 case 'shot': {
                     // As fitted: a suppressor has its own shot and hardly any flash.
                     const def = Weapons.defOf(world, e.weapon);
-                    if (def.shot) Sfx.play(def.shot); else Sfx.gun(def.kind);
+                    if (def.shot) Sfx.play(def.shot, { room: 'shot' }); else Sfx.gun(def.kind);
                     anim.fire(def.vis, !!vm.data.boltOnFire);
                     vm.fire(e.ads);
                     tmpV.set(0, 0, -1).applyQuaternion(view.camera.quaternion);

@@ -119,6 +119,17 @@ test('the AKM shot is heavier than the M4A1: louder blast, longer low boom', () 
     assert.ok(rms(ak, 50, 150) > rms(m4, 50, 150) * 1.4, 'boom');
 });
 
+test('the M870 and M700 shots are heavier than the AKM: every take has a louder blast and a fuller body than its loudest', () => {
+    const rms = (x, a, b) => { let e = 0; for (let i = a * 48; i < b * 48; i++) e += x[i] ** 2; return Math.sqrt(e / ((b - a) * 48)); };
+    const ak = [1, 2, 3].map(s => Syn.render('akmShot', 48000, s));
+    const akBlast = Math.max(...ak.map(x => rms(x, 0, 50))), akBody = Math.max(...ak.map(x => rms(x, 50, 150)));
+    for (const name of ['m870Shot', 'm700Shot']) for (let seed = 1; seed <= cfg.audio.takes; seed++) {
+        const x = Syn.render(name, 48000, seed);
+        assert.ok(rms(x, 0, 50) > akBlast, `${name} take ${seed}: blast`);
+        assert.ok(rms(x, 50, 150) > akBody * 1.2, `${name} take ${seed}: body`);
+    }
+});
+
 test('the 9 mm shots are far louder than their reload foley', () => {
     const peak = x => x.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
     for (const id of ['pistol', 'mp5']) {
@@ -130,22 +141,89 @@ test('the 9 mm shots are far louder than their reload foley', () => {
     }
 });
 
-test('every take of the 9 mm shots peaks alike, a little under the mix ceiling, and the tail is short', () => {
-    for (const name of ['g17Shot', 'mp5Shot']) {
-        const peaks = [];
+// A copy filtered twice by an RBJ biquad (high- or low-pass, Q 0.707): 24 dB an octave.
+function filtered(x, type, f, sr = 48000) {
+    const w = 2 * Math.PI * f / sr, cs = Math.cos(w), al = Math.sin(w) / (2 * Math.SQRT1_2), a0 = 1 + al;
+    const b = type === 'high' ? [(1 + cs) / 2, -(1 + cs), (1 + cs) / 2] : [(1 - cs) / 2, 1 - cs, (1 - cs) / 2];
+    const c = [b[0] / a0, b[1] / a0, b[2] / a0, -2 * cs / a0, (1 - al) / a0], y = Float32Array.from(x);
+    for (let pass = 0; pass < 2; pass++) {
+        let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+        for (let i = 0; i < y.length; i++) { const v = c[0] * y[i] + c[1] * x1 + c[2] * x2 - c[3] * y1 - c[4] * y2; x2 = x1; x1 = y[i]; y2 = y1; y1 = v; y[i] = v; }
+    }
+    return y;
+}
+// The loudest 20 ms RMS from 0.25 to 0.45 s (to the far echo), in dB under p.
+function tailDb(x, p) {
+    let worst = -Infinity;
+    for (let w = 0.25; w < 0.45; w += 0.02) {
+        let e = 0; for (let i = Math.round(w * 48000); i < Math.round((w + 0.02) * 48000); i++) e += x[i] * x[i];
+        worst = Math.max(worst, 10 * Math.log10(e / 960) - 20 * Math.log10(p));
+    }
+    return worst;
+}
+
+test('every take of the 9 mm, M870 and M700 shots peaks alike, a little under the mix ceiling, and the tail is short', () => {
+    for (const name of ['g17Shot', 'mp5Shot', 'm870Shot', 'm700Shot']) {
+        // The M870 and M700 rumble on below the foley's band: only above 250 Hz must their tail be short.
+        const deep = name === 'm870Shot' || name === 'm700Shot', peaks = [];
         for (let seed = 1; seed <= cfg.audio.takes; seed++) {
             const x = Syn.render(name, 48000, seed);
             let p = 0; for (const v of x) p = Math.max(p, Math.abs(v));
             peaks.push(20 * Math.log10(p * cfg.audio.synthLevel));
-            // From a quarter second on (to the far echo), every 20 ms is 25 dB
-            // under the peak (RMS, as tools/ref/sound.py envelope measures it).
-            for (let w = 0.25; w < 0.45; w += 0.02) {
-                let e = 0; for (let i = Math.round(w * 48000); i < Math.round((w + 0.02) * 48000); i++) e += x[i] * x[i];
-                const db = 10 * Math.log10(e / 960) - 20 * Math.log10(p);
-                assert.ok(db < -25, `${name} take ${seed}: ${db.toFixed(1)} dB at ${w.toFixed(2)} s`);
-            }
+            // From a quarter second on, every 20 ms is 25 dB under the peak
+            // (RMS, as tools/ref/sound.py envelope measures it).
+            const db = tailDb(deep ? filtered(x, 'high', 250) : x, p);
+            assert.ok(db < -25, `${name} take ${seed}: ${db.toFixed(1)} dB after 0.25 s`);
         }
         for (const p of peaks) assert.ok(p > -4 && p < -2, `${name}: ${p.toFixed(1)} dBFS`);
         assert.ok(Math.max(...peaks) - Math.min(...peaks) < 0.5, `${name}: takes ${peaks.map(p => p.toFixed(1))}`);
     }
+});
+
+test('the M870 and M700 shots are deep: their low rumble (under 150 Hz) rolls on far louder than the AKM shot does', () => {
+    const low = (name, seed) => { const x = Syn.render(name, 48000, seed); let p = 0; for (const v of x) p = Math.max(p, Math.abs(v)); return tailDb(filtered(x, 'low', 150), p); };
+    const ak = Math.max(...[1, 2, 3].map(s => low('akmShot', s)));
+    for (const name of ['m870Shot', 'm700Shot']) for (let seed = 1; seed <= cfg.audio.takes; seed++) {
+        const db = low(name, seed);
+        assert.ok(db > ak + 6, `${name} take ${seed}: rumble ${db.toFixed(1)} dB under the peak, the AKM's ${ak.toFixed(1)}`);
+    }
+});
+
+test('rendered in parts, every sound is its dry sound plus its outdoor tail (echoes and reverb)', () => {
+    for (const name of Syn.names) {
+        const whole = Syn.render(name, 48000, 1), p = Syn.render(name, 48000, 1, true);
+        assert.ok(p.dry.length <= whole.length && (!p.tail || p.tail.length === whole.length), name);
+        let err = 0, top = 0;
+        for (let i = 0; i < whole.length; i++) {
+            const v = (i < p.dry.length ? p.dry[i] : 0) + (p.tail ? p.tail[i] : 0);
+            err = Math.max(err, Math.abs(v - whole[i])); top = Math.max(top, Math.abs(whole[i]));
+        }
+        assert.ok(err <= top * 1e-5, `${name}: off by ${err}`);
+    }
+});
+
+test('the indoor room: a stereo tail, lows ringing longer than highs as configured, reflections from their side', () => {
+    const R = cfg.audio.room, sr = 48000, [l, r] = Syn.room(R, sr, 1);
+    assert.strictEqual(l.length, r.length);
+    const en = (x, a, b) => { let e = 0; for (let i = Math.round(a * sr); i < Math.min(x.length, Math.round(b * sr)); i++) e += x[i] * x[i]; return e; };
+    // The channels are each near unit energy and nearly uncorrelated (a wide room).
+    for (const x of [l, r]) assert.ok(Math.abs(en(x, 0, 9) - 1) < 0.2, `energy ${en(x, 0, 9)}`);
+    let xy = 0; for (let i = 0; i < l.length; i++) xy += l[i] * r[i];
+    assert.ok(Math.abs(xy) / Math.sqrt(en(l, 0, 9) * en(r, 0, 9)) < 0.1, 'channels correlated');
+    // rt60 from the drop between 0.1-0.2 s and 0.4-0.5 s, under 300 Hz and over 2.5 kHz.
+    const rt = (type, f) => { const y = filtered(l, type, f); return -18 / (10 * Math.log10(en(y, 0.4, 0.5) / en(y, 0.1, 0.2))); };
+    const low = rt('low', 300), high = rt('high', 2500);
+    assert.ok(low > high * 1.3, `low ${low.toFixed(2)} s, high ${high.toFixed(2)} s`);
+    assert.ok(Math.abs(low / R.rt60[0] - 1) < 0.3 && Math.abs(high / R.rt60[2] - 1) < 0.3, `low ${low.toFixed(2)} s, high ${high.toFixed(2)} s`);
+    // The reflections alone (the same tail without them, taken away): a
+    // wall's, 3 ms of it clear of the others, is louder on its side.
+    const [l0, r0] = Syn.room(Object.assign({}, R, { early: [] }), sr, 1);
+    let n = 0;
+    for (const [d, , pan] of R.early) if (Math.abs(pan) > 0.5 && R.early.every(e => e[0] === d || Math.abs(e[0] - d) > 0.003)) {
+        n++;
+        const side = x => { let e = 0; for (let i = Math.round(d * sr); i < Math.round((d + 0.003) * sr); i++) e += x[i] * x[i]; return e; };
+        const el = side(l.map((v, i) => v - l0[i])), er = side(r.map((v, i) => v - r0[i]));
+        assert.ok(pan < 0 ? el > er * 3 : er > el * 3, `reflection at ${d} s, pan ${pan}: left ${el}, right ${er}`);
+    }
+    assert.ok(n >= 2, 'the side walls');
 });
