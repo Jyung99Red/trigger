@@ -93,17 +93,25 @@ const WorldView = (() => {
         sc.near = 1; sc.far = 260;
         sun.shadow.bias = G.shadow.bias; sun.shadow.normalBias = G.shadow.normalBias; sun.shadow.radius = G.shadow.radius;
         scene.add(sun, sun.target);
-        const muzzleLight = new THREE.PointLight(0xffb060, 0, 9, 2);
+        // A shot's light on the world in front (graphics.fx.flash.light).
+        const FL = G.fx.flash.light, muzzleLight = new THREE.PointLight(FL.color, 0, FL.worldRange, 2);
         scene.add(muzzleLight);
+        let lightAge = 1e9, lightFresh = false, lightK = 0;
 
         const mats = Materials.world();
         const T = mats.tile;
 
-        // Ground and the firing-line pad (UVs in metres / tile).
+        // Ground and its patches, such as the firing-line pad (range.ground;
+        // UVs in metres / tile). `surfaces`: the meshes bullets can mark.
         const ground = new THREE.Mesh(Procgen.scaleUv(new THREE.PlaneGeometry(600, 800), 600 / T.ground, 800 / T.ground), mats.ground);
         ground.rotation.x = -Math.PI / 2; ground.position.z = -150; ground.receiveShadow = true; scene.add(ground);
-        const pad = new THREE.Mesh(Procgen.scaleUv(new THREE.PlaneGeometry(40, 16.3), 40 / T.pad, 16.3 / T.pad), mats.pad);
-        pad.rotation.x = -Math.PI / 2; pad.position.set(0, 0.004, 4.85); pad.receiveShadow = true; scene.add(pad);
+        const surfaces = [ground];
+        for (const g of world.cfg.range.ground || []) {
+            const w = g.x[1] - g.x[0], d = g.z[1] - g.z[0], look = mats[g.look] ? g.look : g.mat;
+            const pad = new THREE.Mesh(Procgen.scaleUv(new THREE.PlaneGeometry(w, d), w / (T[look] || 1), d / (T[look] || 1)), mats[look] || mats.concrete);
+            pad.rotation.x = -Math.PI / 2; pad.position.set((g.x[0] + g.x[1]) / 2, 0.004, (g.z[0] + g.z[1]) / 2); pad.receiveShadow = true;
+            scene.add(pad); surfaces.push(pad);
+        }
         // A painted line along the front of the benches.
         const line = new THREE.Mesh(new THREE.PlaneGeometry(40, 0.12), new THREE.MeshStandardMaterial({ color: 0xd9b23a, roughness: 0.7 }));
         line.rotation.x = -Math.PI / 2; line.position.set(0, 0.006, -2.4); line.receiveShadow = true; scene.add(line);
@@ -117,7 +125,7 @@ const WorldView = (() => {
             const mesh = new THREE.Mesh(Procgen.roundBox(w, h, d, Math.min(r, h * 0.45), T[look] || 1, w > d ? 'x' : 'z', seg), mats[look] || mats.concrete);
             mesh.position.set((b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2);
             mesh.castShadow = true; mesh.receiveShadow = true;
-            scene.add(mesh);
+            scene.add(mesh); surfaces.push(mesh);
         }
 
         // Signs.
@@ -184,6 +192,7 @@ const WorldView = (() => {
 
         const targets = world.targets.map(tg => buildTarget(scene, tg));
         const hall = buildHall(scene, world.cfg.range, G.indoor);
+        const benchEnv = studioEnv(renderer, G.indoor.benchEnv);
 
         function resize() {
             const w = canvas.clientWidth || window.innerWidth, h = canvas.clientHeight || window.innerHeight;
@@ -217,14 +226,34 @@ const WorldView = (() => {
             sun.target.position.copy(centre);
             sun.position.copy(centre).addScaledVector(sunDir, 120);
             sky.update(dt, camera);
-            muzzleLight.intensity = Math.max(0, muzzleLight.intensity - dt * 160);
+            if (lightFresh) lightFresh = false; else lightAge += dt;
+            muzzleLight.intensity = lightAge < FL.time ? lightK * (1 - lightAge / FL.time) : 0;
             for (const v of targets) v.update(world, dt);
         }
-        // A shot's light on the world; k scales it (a suppressor all but hides it).
-        function flash(pos, k = 1) { muzzleLight.position.copy(pos); muzzleLight.intensity = 6 * k; }
+        // A shot's light on the world; k scales it (a suppressor all but
+        // hides it). It shows in the next frame drawn, however late.
+        function flash(pos, k = 1) { muzzleLight.position.copy(pos); lightK = FL.world * k; lightAge = 0; lightFresh = true; }
 
-        return { renderer, scene, camera, env, sunDir, resize, update, flash, setShadowSize, targets,
-            get indoor() { return indoor; }, display: hall.display };
+        return { renderer, scene, camera, env, sunDir, resize, update, flash, setShadowSize, targets, surfaces,
+            get indoor() { return indoor; }, display: hall.display, benchEnv };
+    }
+
+    // The reflections of a gun on the bench: a dim room with softboxes, a
+    // product shot's lighting (a black gun shows its shape only in what it
+    // reflects). Panels at `at` from the stand (metres, world axes: the
+    // bench's camera looks along +z, from a little above), w x h, colour
+    // times k; the room's walls 5 m out.
+    function studioEnv(renderer, S) {
+        const s = new THREE.Scene(), geos = [], mats = [];
+        const add = (geo, color) => { const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide })); geos.push(geo); mats.push(m.material); s.add(m); return m; };
+        add(new THREE.BoxGeometry(10, 10, 10), S.room);
+        for (const p of S.panels) {
+            const m = add(new THREE.PlaneGeometry(p.w, p.h), new THREE.Color(p.color).multiplyScalar(p.k));
+            m.position.fromArray(p.at); m.lookAt(0, 0, 0);
+        }
+        const pm = new THREE.PMREMGenerator(renderer), rt = pm.fromScene(s, 0.02);
+        pm.dispose(); geos.forEach(g => g.dispose()); mats.forEach(m => m.dispose());
+        return rt.texture;
     }
 
     // ---- the indoor range ----

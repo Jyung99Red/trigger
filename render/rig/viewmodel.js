@@ -1,7 +1,7 @@
 // A first-person view model: hands, forearms and the held gun drawn in
 // their own small scene over the world (they never clip into walls), posed
-// every frame from a WeaponAnim pose. Muzzle flash, its light and ejected
-// cases live here too.
+// every frame from a WeaponAnim pose. The muzzle flash (MuzzleFlash, with
+// its light) and ejected cases live here too.
 //
 // The scene is in world space: a rig follows the world camera, and the gun
 // hangs off the rig, so the sky reflects in the metal as you turn, the sun
@@ -11,9 +11,9 @@
 // attachments fitted, passed through as given to setWeapon)
 // returning an Object3D laid along -z with the grip at the origin and:
 //   userData.hip [x,y,z], hipRot [pitch,yaw,roll], adsDist (eye to `sight`),
-//   flash (size), flashLight (its light, 0..1, default 1), style (WeaponAnim overrides), manualEject (cases only on eject()),
+//   style (WeaponAnim overrides), manualEject (cases only on eject()),
 //   caseColor / caseScale (the ejected case), boltOnFire (the bolt part cycles per shot)
-//   named anchors: gripR gripL magwell bolt eject muzzle sight (port for shell loading);
+//   named anchors: gripR gripL magwell bolt eject muzzle (its -z the bore) sight (port for shell loading);
 //     an anchor may be a child of a moving part and the hand follows it
 //   named parts: mag (drops on reload; a copy is made for a second magazine
 //     in the hand), boltPart (userData.travel metres back; userData.lift:
@@ -22,15 +22,18 @@
 //     shellItem (shown in the left hand while pose.leftItem is 'shell')
 //   derived anchors (a gun may define its own instead): magwellLow (under
 //     the well, lining a magazine up), portLow, boltOff, boltUp, release
-//     (falls back to bolt), releaseOff, and pouch / pouchR: points off
+//     (falls back to bolt), releaseOff, an inspection's holds at the
+//     magazine well (under: below the receiver at the front of the well,
+//     side: beside the receiver on the left; from the bore's height, the
+//     muzzle's), and pouch / pouchR: points off
 //     screen low left / low right in view space, where a hand fetches
 //     magazines and rounds
-// Options: makeGun, fov, adsFov, sleeveMat, gloveMat, flashHdr (flash brightness),
-//   pouch, pouchR [x,y,z] (view space).
+// Options: makeGun, fov, adsFov, sleeveMat, gloveMat, flash (MuzzleFlash
+//   options), pouch, pouchR [x,y,z] (view space).
 // Draw it with post.render(..., vm.scene, vm.camera) or renderer.render().
 const Viewmodel = (() => {
     function create(opts = {}) {
-        const o = { fov: 50, adsFov: 40, flashHdr: 1, pouch: [-0.17, -0.42, -0.22], pouchR: [0.22, -0.42, -0.16], ...opts };
+        const o = { fov: 50, adsFov: 40, flash: {}, pouch: [-0.17, -0.42, -0.22], pouchR: [0.22, -0.42, -0.16], ...opts };
         const pouch = new THREE.Vector3().fromArray(o.pouch), pouchR = new THREE.Vector3().fromArray(o.pouchR);
         const scene = new THREE.Scene();
         const camera = new THREE.PerspectiveCamera(o.fov, 1, 0.01, 10);
@@ -42,7 +45,7 @@ const Viewmodel = (() => {
         const sc = sun.shadow.camera; sc.left = sc.bottom = -0.5; sc.right = sc.top = 0.5; sc.near = 0.05; sc.far = 3;
         sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.004; sun.shadow.radius = 2;
         const sunDir = new THREE.Vector3(0.3, 0.8, 0.5).normalize();
-        const flashLight = new THREE.PointLight(0xffb060, 0, 1.6, 2); scene.add(flashLight);
+        const flash = MuzzleFlash.create(scene, o.flash);
 
         const root = new THREE.Group(); root.rotation.order = 'YXZ'; rig.add(root);
         const sleeveMat = o.sleeveMat || new THREE.MeshStandardMaterial({ color: 0x4b5541, roughness: 0.95 });
@@ -55,19 +58,6 @@ const Viewmodel = (() => {
             return { fore, cuff, hand };
         };
         const arms = { L: mkArm(), R: mkArm() };
-
-        const flashTex = (() => {
-            const c = document.createElement('canvas'); c.width = c.height = 128;
-            const g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-            gr.addColorStop(0, 'rgba(255,255,235,1)'); gr.addColorStop(0.25, 'rgba(255,210,120,0.95)'); gr.addColorStop(1, 'rgba(255,120,20,0)');
-            g.fillStyle = gr; g.beginPath();
-            for (let i = 0; i < 18; i++) { const a = (i / 18) * Math.PI * 2, r = i % 2 ? 16 + Math.random() * 10 : 64; g.lineTo(64 + Math.cos(a) * r, 64 + Math.sin(a) * r); }
-            g.fill();
-            const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
-        })();
-        const flash = new THREE.Sprite(new THREE.SpriteMaterial({ map: flashTex, blending: THREE.AdditiveBlending, depthWrite: false }));
-        flash.material.color.setScalar(o.flashHdr);
-        flash.visible = false;
 
         // Ejected cases (world space: they keep the rig's speed and fall).
         const shellGeo = new THREE.CylinderGeometry(0.0045, 0.0045, 0.022, 8); shellGeo.rotateX(Math.PI / 2);
@@ -84,7 +74,7 @@ const Viewmodel = (() => {
         // Each gun is built once per set of parts and kept (only the latest
         // set of each kind), with its moving parts' rest poses.
         const built = {};
-        let gun = null, anchors = {}, mag = null, mag2 = null, magHome = null, boltPart = null, boltHome = 0, flashT = 0, visible = true;
+        let gun = null, anchors = {}, mag = null, mag2 = null, magHome = null, boltPart = null, boltHome = 0, visible = true;
         let hip = new THREE.Vector3(), hipRot = [0, 0, 0], adsPos = new THREE.Vector3(), style = {};
         const sightLocal = new THREE.Vector3(), pivot = new THREE.Vector3();
         const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), v3 = new THREE.Vector3(), v4 = new THREE.Vector3(), q = new THREE.Quaternion();
@@ -107,7 +97,6 @@ const Viewmodel = (() => {
             let b = built[kind];
             if (b && b.key !== key) {
                 // The parts changed: the old build goes (its geometry; materials are shared).
-                if (flash.parent) flash.parent.remove(flash);
                 b.gun.traverse(c => { if (c.isMesh) c.geometry.dispose(); });
                 b = null;
             }
@@ -119,8 +108,6 @@ const Viewmodel = (() => {
             const s = anchors.sight ? anchors.sight.position : new THREE.Vector3(0, 0.08, 0);
             adsPos.set(-s.x, -s.y, -u.adsDist - s.z);
             sightLocal.copy(s);
-            const fs = u.flash || 0.2; flash.scale.set(fs, fs, fs);
-            if (anchors.muzzle) { anchors.muzzle.add(flash); flash.position.set(0, 0, -fs * 0.3); }
         }
 
         // Light to match the world: sun direction (world, toward the sun),
@@ -154,6 +141,10 @@ const Viewmodel = (() => {
                 case 'boltUp': return anchor('bolt', out).add(v3.set(-0.015, 0.06, 0.02));
                 case 'releaseOff': return anchor('release', out).add(v3.set(-0.05, -0.01, 0.01));
                 case 'release': return anchor('bolt', out);
+                case 'under': case 'side': {
+                    const y = anchor('muzzle', out).y, z = anchor('magwell', out).z;
+                    return name === 'under' ? out.set(0, y - 0.055, z) : out.set(-0.065, y - 0.005, z);
+                }
             }
             const a = anchors[name] || anchors.gripL;
             if (!a) return out.set(0, 0, 0);
@@ -247,10 +238,7 @@ const Viewmodel = (() => {
             placeArm(arms.R, handLocal(pose.right, hr), elbowR);
             placeArm(arms.L, handLocal(pose.left, hl), elbowL);
 
-            flashT = Math.max(0, flashT - dt);
-            flash.visible = flashT > 0;
-            flashLight.intensity = Math.max(0, flashLight.intensity - dt * 70);
-            if (anchors.muzzle) anchors.muzzle.getWorldPosition(flashLight.position);
+            flash.update(dt, anchors.muzzle, camera, rigVel);
 
             for (const s of shells) {
                 if (s.life <= 0) continue;
@@ -262,13 +250,9 @@ const Viewmodel = (() => {
             }
         }
 
-        // A shot: flash, light and a case out of the port.
-        function fire(ads) {
-            flashT = 0.04;
-            flash.material.rotation = Math.random() * Math.PI * 2;
-            const fs = (gun ? gun.userData.flash || 0.2 : 0.2) * (1 - ads * 0.45) * (0.85 + Math.random() * 0.3);
-            flash.scale.set(fs, fs, fs);
-            flashLight.intensity = 4 * (gun && gun.userData.flashLight !== undefined ? gun.userData.flashLight : 1);
+        // A shot: the flash as `look` (MuzzleFlash.fire) and a case out of the port.
+        function fire(ads, look) {
+            flash.fire(look, ads);
             if (gun && !gun.userData.manualEject) eject();
         }
         // A case out of the ejection port (by itself for a bolt action or a pump).
@@ -295,8 +279,13 @@ const Viewmodel = (() => {
             anchors.muzzle.getWorldPosition(v1).project(camera);
             return { x: v1.x, y: v1.y };
         }
+        // Where the bore points (world; the scene is in world space).
+        function muzzleDir(out) {
+            if (!anchors.muzzle) return out.set(0, 0, -1).applyQuaternion(rig.quaternion);
+            return out.set(0, 0, -1).applyQuaternion(anchors.muzzle.getWorldQuaternion(q));
+        }
         return {
-            scene, camera, setWeapon, setLighting, update, fire, eject, muzzleNdc,
+            scene, camera, setWeapon, setLighting, update, fire, eject, muzzleNdc, muzzleDir,
             // The gun's WeaponAnim overrides (userData.style), and its userData.
             get style() { return style; },
             get data() { return gun ? gun.userData : {}; },
@@ -304,6 +293,8 @@ const Viewmodel = (() => {
             get placement() { return { hip, hipRot, adsPos, options: o }; },
             // Whether there is anything to draw this frame.
             get active() { return visible && !!gun; },
+            // The flash's glow, x this (more with no bloom).
+            set flashGlow(k) { flash.glowBoost = k; },
             set visible(v) { visible = v; }, get visible() { return visible; }
         };
     }

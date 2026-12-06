@@ -1,4 +1,4 @@
-// The range's surfaces and the guns' finishes, painted procedurally at load
+// The range's surfaces, the guns' finishes and the soldiers' fabrics, painted procedurally at load
 // (render/rig/procgen.js): colour, height (to a normal map) and roughness.
 // World textures are laid out in metres by the geometry's UVs; the `tile`
 // of each says how many metres one copy of the texture covers.
@@ -266,5 +266,139 @@ const Materials = (() => {
         return new THREE.MeshStandardMaterial({ color, roughness, map: t.map, normalMap: t.normalMap, roughnessMap: t.roughnessMap, normalScale: new THREE.Vector2(0.6, 0.6) });
     }
 
-    return { world: worldSet, gun, cloth, GUN_TILE };
+    // ---- soldiers (render/characters.js) ----
+    // Colour plus height / roughness, mapped by position (Procgen.triplanar):
+    // camouflage prints on ripstop, nylon weaves, knit, suede, leather and
+    // rubber; the plain ones are white and take the material's colour.
+    const SOLDIER = {};
+    function ripstop(x, y, period) {
+        const a = Math.min(x % period, period - x % period), b = Math.min(y % period, period - y % period);
+        return Math.max(P.smooth(1.4, 0.3, a), P.smooth(1.4, 0.3, b));
+    }
+    // Multi-terrain: khaki ground with soft green clouds, crisp brown and
+    // olive blobs, dark twigs and pale highlights (1024 texels on 0.5 m).
+    function multicamTex() {
+        if (SOLDIER.multicam) return SOLDIER.multicam;
+        const S = 1024, f0 = P.fbm(S, { period: 2, octaves: 5, seed: 201 }), f1 = P.contrast(P.fbm(S, { period: 3, octaves: 6, seed: 202 }), 1.6);
+        const f2 = P.contrast(P.fbm(S, { period: 4, octaves: 6, seed: 203 }), 1.7), f3 = P.contrast(P.fbm(S, { period: 5, octaves: 6, seed: 204 }), 1.7);
+        const f4 = P.fbm(S, { period: 6, periodY: 3, octaves: 5, seed: 205 }), f5 = P.fbm(S, { period: 3, octaves: 4, seed: 206 });
+        const f6 = P.contrast(P.fbm(S, { period: 8, octaves: 5, seed: 207 }), 1.8), fine = P.fbm(S, { period: 256, octaves: 2, seed: 208 });
+        const base0 = rgb(0xbcac87), base1 = rgb(0xa49b74), green = rgb(0x7c8257), brown = rgb(0x8a7150), olive = rgb(0x5d6441), twig = rgb(0x4a392a), cream = rgb(0xdcd2b2);
+        return (SOLDIER.multicam = P.surfaceHR(S, (x, y, i, o) => {
+            let c = mix3(base0, base1, P.smooth(0.3, 0.7, f0[i]));
+            c = mix3(c, green, P.smooth(0.46, 0.66, f1[i]) * 0.75);
+            c = mix3(c, brown, P.smooth(0.6, 0.625, f2[i]));
+            c = mix3(c, olive, P.smooth(0.63, 0.655, f3[i]));
+            c = mix3(c, twig, P.smooth(0.022, 0.012, Math.abs(f4[i] - 0.5)) * P.smooth(0.48, 0.56, f5[i]));
+            c = mix3(c, cream, P.smooth(0.7, 0.72, f6[i]) * (1 - P.smooth(0.55, 0.6, f2[i])));
+            const rs = ripstop(x, y, S / 96);
+            put(o, c, 0.94 + fine[i] * 0.1 + rs * 0.04);
+            o.h = 0.35 + fine[i] * 0.3 + rs * 0.35;
+            o.rough = 0.86 + fine[i] * 0.1;
+        }));
+    }
+    // Pixelated: light grey-green ground, green, brown and black in
+    // blocks about 4 mm square (512 texels on 0.5 m, four to a block).
+    function emrTex() {
+        if (SOLDIER.emr) return SOLDIER.emr;
+        const S = 512, B = 4, C = S / B;
+        const g = P.contrast(P.fbm(C, { period: 9, octaves: 4, seed: 301 }), 1.7), b = P.contrast(P.fbm(C, { period: 8, octaves: 4, seed: 302 }), 1.8);
+        const k = P.contrast(P.fbm(C, { period: 11, octaves: 4, seed: 303 }), 1.9), fine = P.fbm(S, { period: 128, octaves: 2, seed: 304 });
+        const base = rgb(0x969a80), green = rgb(0x5e6a47), brown = rgb(0x5f4f3c), black = rgb(0x2f2e29);
+        return (SOLDIER.emr = P.surfaceHR(S, (x, y, i, o) => {
+            const j = (y / B | 0) * C + (x / B | 0);
+            let c = base;
+            if (g[j] > 0.53) c = green;
+            if (b[j] > 0.66) c = brown;
+            if (k[j] > 0.75 || (b[j] > 0.76 && g[j] > 0.62)) c = black;
+            const rs = ripstop(x, y, S / 96);
+            put(o, c, 0.94 + fine[i] * 0.1 + rs * 0.03);
+            o.h = 0.35 + fine[i] * 0.3 + rs * 0.35;
+            o.rough = 0.86 + fine[i] * 0.1;
+        }));
+    }
+    // Plain weave nylon (pouches, carriers, gloves), white.
+    function nylonTex() {
+        if (SOLDIER.nylon) return SOLDIER.nylon;
+        const S = 256, n = P.fbm(S, { period: 16, octaves: 3, seed: 311 }), W = 64;
+        return (SOLDIER.nylon = P.surfaceHR(S, (x, y, i, o) => {
+            const wx = Math.sin(x / S * Math.PI * 2 * W), wy = Math.sin(y / S * Math.PI * 2 * W);
+            const over = (Math.floor(x / S * W) + Math.floor(y / S * W)) % 2 ? wx : wy;
+            put(o, [1, 1, 1], 0.9 + n[i] * 0.15);
+            o.h = Math.abs(over) * 0.6 + n[i] * 0.3;
+            o.rough = 0.8 + n[i] * 0.15;
+        }));
+    }
+    // Rib knit (a balaclava), white.
+    function knitTex() {
+        if (SOLDIER.knit) return SOLDIER.knit;
+        const S = 256, n = P.fbm(S, { period: 32, octaves: 3, seed: 321 }), R = 32;
+        return (SOLDIER.knit = P.surfaceHR(S, (x, y, i, o) => {
+            const u = x / S * R, v = y / S * R * 2, cu = u - Math.floor(u) - 0.5, cv = v - Math.floor(v) - 0.5;
+            const loop = Math.max(0, 1 - (cu * cu * 6 + cv * cv * 3));
+            put(o, [1, 1, 1], 0.85 + loop * 0.15 + n[i] * 0.1);
+            o.h = loop * 0.8 + n[i] * 0.2;
+            o.rough = 0.95;
+        }));
+    }
+    // Suede (tan boots), leather (black boots) and moulded rubber, white.
+    function suedeTex() {
+        if (SOLDIER.suede) return SOLDIER.suede;
+        const S = 256, a = P.fbm(S, { period: 64, octaves: 3, seed: 331 }), b = P.fbm(S, { period: 8, octaves: 4, seed: 332 });
+        return (SOLDIER.suede = P.surfaceHR(S, (x, y, i, o) => {
+            put(o, [1, 1, 1], 0.86 + b[i] * 0.2 + (a[i] - 0.5) * 0.1);
+            o.h = a[i] * 0.7 + b[i] * 0.3;
+            o.rough = 0.9 + a[i] * 0.1;
+        }));
+    }
+    function leatherTex() {
+        if (SOLDIER.leather) return SOLDIER.leather;
+        const S = 256, a = P.fbm(S, { period: 24, octaves: 4, seed: 341 }), b = P.fbm(S, { period: 4, octaves: 4, seed: 342 });
+        return (SOLDIER.leather = P.surfaceHR(S, (x, y, i, o) => {
+            const crease = P.smooth(0.03, 0, Math.abs(a[i] - 0.5));
+            put(o, [1, 1, 1], 0.92 + b[i] * 0.12 - crease * 0.1);
+            o.h = 0.5 + (a[i] - 0.5) * 0.4 - crease * 0.4;
+            o.rough = 0.5 + b[i] * 0.2 + crease * 0.2;
+        }));
+    }
+    function rubberTex() {
+        if (SOLDIER.rubber) return SOLDIER.rubber;
+        const S = 256, a = P.fbm(S, { period: 64, octaves: 2, seed: 351 }), b = P.fbm(S, { period: 4, octaves: 3, seed: 352 });
+        return (SOLDIER.rubber = P.surfaceHR(S, (x, y, i, o) => {
+            put(o, [1, 1, 1], 0.94 + b[i] * 0.1);
+            o.h = a[i];
+            o.rough = 0.75 + b[i] * 0.2;
+        }));
+    }
+    // tex, metres a copy covers, bump depth (m).
+    const SOLDIER_MATS = {
+        multicam: { tex: multicamTex, tile: 0.5, bump: 0.0004 },
+        emr: { tex: emrTex, tile: 0.5, bump: 0.0004 },
+        nylon: { tex: nylonTex, tile: 0.06, bump: 0.00025 },
+        knit: { tex: knitTex, tile: 0.08, bump: 0.0007 },
+        suede: { tex: suedeTex, tile: 0.08, bump: 0.0003 },
+        leather: { tex: leatherTex, tile: 0.12, bump: 0.0003 },
+        rubber: { tex: rubberTex, tile: 0.05, bump: 0.0002 }
+    };
+    // A soldier's material: kind (above) and o { color, rough, metal, look
+    // (the plain fabric a 'look' attribute mixes to: { color, rough }) },
+    // cached by both.
+    const soldierCache = {};
+    function soldier(kind, o = {}) {
+        const key = kind + JSON.stringify(o);
+        if (soldierCache[key]) return soldierCache[key];
+        const M = SOLDIER_MATS[kind], t = M.tex();
+        const mat = new THREE.MeshStandardMaterial({ color: o.color === undefined ? 0xffffff : o.color, roughness: o.rough || 1, metalness: o.metal || 0 });
+        P.triplanar(mat, { map: t.map, hr: t.hr, tile: M.tile, bump: M.bump, look: o.look });
+        return (soldierCache[key] = mat);
+    }
+    // Skin: colour per vertex (painted by the head's layer), a little
+    // sheen for the light scattered under it.
+    function skin() {
+        return soldierCache.skin || (soldierCache.skin = new THREE.MeshPhysicalMaterial({
+            vertexColors: true, roughness: 0.55, sheen: 0.2, sheenRoughness: 0.6, sheenColor: new THREE.Color(0xb0705a), clearcoat: 0.04
+        }));
+    }
+
+    return { world: worldSet, gun, cloth, GUN_TILE, soldier, skin };
 })();

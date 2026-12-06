@@ -10,9 +10,14 @@
 //   post.configure({ scale, samples, ao, bloom })   quality knobs, any time
 //     ao:    { samples, half, radius (m), intensity, bias, fade (m) } or null
 //     bloom: { strength, threshold, knee, levels } or null
+//   post.blend(k, look)   ease toward another look by k (0..1), e.g. for a
+//     close-up: look { ao: { radius, intensity }, vignette }; any left out
+//     stays as configured
 //   post.setSize(w, h)   drawing-buffer pixels (renderer.getDrawingBufferSize)
 //   post.render(scene, camera, overlayScene, overlayCamera)
 //   post.height   the world target's height in pixels (point sizes)
+//   post.compile(scene, camera, overlayScene, overlayCamera)   compile every
+//     material ahead, hidden ones too, so none compiles mid-game
 const Post = (() => {
     const VERT = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
 
@@ -192,14 +197,16 @@ const Post = (() => {
             Object.assign(o, q);
             if (o.ao) {
                 aoMat.defines.AO_SAMPLES = o.ao.samples || 8; aoMat.needsUpdate = true;
-                const u = aoMat.uniforms;
-                u.radius.value = o.ao.radius; u.intensity.value = o.ao.intensity; u.bias.value = o.ao.bias; u.fade.value = o.ao.fade;
+                aoMat.uniforms.bias.value = o.ao.bias; aoMat.uniforms.fade.value = o.ao.fade;
             }
             if (o.bloom) { preMat.uniforms.threshold.value = o.bloom.threshold; preMat.uniforms.knee.value = o.bloom.knee; }
             if (q.grade) setGrade(q.grade);
             build();
         }
         function setSize(w, h) { bw = w; bh = h; build(); }
+        let lookK = 0, look = {};
+        function blend(k, l) { lookK = l ? k : 0; look = l || {}; }
+        const toward = (a, b) => b === undefined ? a : a + (b - a) * lookK;
 
         const clearC = new THREE.Color(), emptyScene = new THREE.Scene();
         function render(scene, camera, over, overCam) {
@@ -224,6 +231,8 @@ const Post = (() => {
                 const u = aoMat.uniforms;
                 u.tDepth.value = rtWorld.depthTexture; u.res.value.set(W, H);
                 u.proj.value.copy(camera.projectionMatrix); u.invProj.value.copy(camera.projectionMatrixInverse);
+                const la = look.ao || {};
+                u.radius.value = toward(o.ao.radius, la.radius); u.intensity.value = toward(o.ao.intensity, la.intensity);
                 pass(aoMat, rtAo[0]);
                 for (const [m, src, dst, dx, dy] of [[blurX, rtAo[0], rtAo[1], 1, 0], [blurY, rtAo[1], rtAo[0], 0, 1]]) {
                     const b = m.uniforms;
@@ -252,13 +261,25 @@ const Post = (() => {
             } else { F.tBloom.value = black; F.bloomK.value = 0; }
 
             F.tWorld.value = rtWorld.texture; F.tOver.value = rtOver.texture;
+            F.grade.value.w = toward(o.grade.vignette ?? 0, look.vignette);
             F.aspect.value = W / H; F.seed.value = (F.seed.value + 17.3) % 1000;
             pass(finalMat, null);
             renderer.autoClear = autoClear;
         }
 
+        // Compile every material in the two scenes, hidden ones too (a muzzle
+        // flash, particles, tracers), against the targets they are drawn into
+        // (that picks the shader variant: no tone mapping, linear output), so
+        // nothing compiles mid-game on the frame it first shows.
+        function compile(scene, camera, over, overCam) {
+            const rt = renderer.getRenderTarget();
+            renderer.setRenderTarget(rtWorld); renderer.compile(scene, camera);
+            if (over) { renderer.setRenderTarget(rtOver); renderer.compile(over, overCam); }
+            renderer.setRenderTarget(rt);
+        }
+
         return {
-            configure, setSize, render, get height() { return H; }, get width() { return W; },
+            configure, setSize, blend, render, compile, get height() { return H; }, get width() { return W; },
             // The intermediate targets, for inspecting a pass while tuning.
             get targets() { return { world: rtWorld, over: rtOver, ao: rtAo[0], bloom: mips[0] }; }
         };

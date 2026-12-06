@@ -1,12 +1,14 @@
 // Keyboard and mouse under pointer lock (raw, unaccelerated mouse where the
 // browser allows it). Quick presses are latched until the next frame reads
 // them, so a click shorter than a frame still fires. Hold/toggle modes for
-// aim, sprint and crouch come from Settings.
+// aim, sprint, crouch and lean come from Settings.
 const Input = (() => {
     const keys = new Set();
-    const edge = { firePressed: false, jump: false, reload: false, swap: false, slot: -1, cycle: 0 };
+    const edge = { firePressed: false, jump: false, reload: false, swap: false, inspect: false, slot: -1, cycle: 0 };
     let canvas = null, mouseL = false, mouseR = false, lookX = 0, lookY = 0, rawOk = false;
     let adsOn = false, sprintOn = false, crouchOn = false, wheelT = 0;
+    // Lean: the side toggled on (toggle mode), or the last of Q / E pressed (held).
+    let leanOn = 0, leanLast = 0;
     let handlers = { onLockChange() {}, onKey() {} };
 
     const locked = () => document.pointerLockElement === canvas;
@@ -21,7 +23,10 @@ const Input = (() => {
             switch (e.code) {
                 case 'Space': edge.jump = true; break;
                 case 'KeyR': edge.reload = true; break;
-                case 'KeyQ': edge.swap = true; break;
+                case 'KeyX': edge.swap = true; break;
+                case 'KeyQ': leanLast = -1; if (Settings.get('leanMode') === 'toggle') leanOn = leanOn === -1 ? 0 : -1; break;
+                case 'KeyE': leanLast = 1; if (Settings.get('leanMode') === 'toggle') leanOn = leanOn === 1 ? 0 : 1; break;
+                case 'KeyI': edge.inspect = true; break;
                 case 'Digit1': edge.slot = 0; break;
                 case 'Digit2': edge.slot = 1; break;
                 case 'Digit3': edge.slot = 2; break;
@@ -60,7 +65,7 @@ const Input = (() => {
             wheelT = now; edge.cycle = e.deltaY > 0 ? 1 : -1;
         }, { passive: true });
         document.addEventListener('pointerlockchange', () => {
-            if (!locked()) { keys.clear(); mouseL = mouseR = false; adsOn = sprintOn = false; }
+            if (!locked()) { keys.clear(); mouseL = mouseR = false; adsOn = sprintOn = false; leanOn = 0; }
             handlers.onLockChange(locked());
         });
         // A stray Ctrl+W while playing asks before closing the tab.
@@ -96,18 +101,26 @@ const Input = (() => {
             sprint: Settings.get('sprintMode') === 'toggle' ? sprintOn || (adsHeld() && shift) : shift,
             crouch: Settings.get('crouchMode') === 'toggle' ? crouchOn : k('KeyC'),
             ads: adsHeld(),
+            lean: leanHeld(),
             fire: mouseL,
-            firePressed: edge.firePressed, jump: edge.jump, reload: edge.reload, swap: edge.swap, slot: edge.slot, cycle: edge.cycle
+            firePressed: edge.firePressed, jump: edge.jump, reload: edge.reload, swap: edge.swap, inspect: edge.inspect, slot: edge.slot, cycle: edge.cycle
         };
-        edge.firePressed = edge.jump = edge.reload = edge.swap = false; edge.slot = -1; edge.cycle = 0;
+        edge.firePressed = edge.jump = edge.reload = edge.swap = edge.inspect = false; edge.slot = -1; edge.cycle = 0;
         return inp;
     }
     function adsHeld() { return Settings.get('adsMode') === 'toggle' ? adsOn : mouseR; }
+    // -1 left, 0, 1 right; holding both, the one pressed last.
+    function leanHeld() {
+        if (Settings.get('leanMode') === 'toggle') return leanOn;
+        const q = keys.has('KeyQ'), e = keys.has('KeyE');
+        return q && e ? leanLast : q ? -1 : e ? 1 : 0;
+    }
 
     // The game ended a toggle (sprint cancelled by a shot, stood up to sprint, ...).
     function cancelSprint() { sprintOn = false; }
     function clearCrouch() { crouchOn = false; }
     function clearAds() { adsOn = false; }
+    function clearLean() { leanOn = 0; }
 
-    return { init, lock, unlock, locked, takeLook, read, cancelSprint, clearCrouch, clearAds, get raw() { return rawOk; } };
+    return { init, lock, unlock, locked, takeLook, read, cancelSprint, clearCrouch, clearAds, clearLean, get raw() { return rawOk; } };
 })();

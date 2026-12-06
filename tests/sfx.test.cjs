@@ -5,12 +5,13 @@ const assert = require('node:assert');
 const fs = require('fs'), vm = require('vm'), path = require('path');
 
 const ctx = vm.createContext({ Math, Float32Array });
-for (const f of ['game_config.js', 'core/weapons.js', 'ui/sfx_synth.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', f), 'utf8'), ctx, { filename: f });
-const { gameConfig: cfg, SfxSynth: Syn, Weapons } = vm.runInContext('({ gameConfig, SfxSynth, Weapons })', ctx);
+for (const f of ['game_config.js', 'core/weapons.js', 'ui/sfx_prints.js', 'ui/sfx_synth.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', f), 'utf8'), ctx, { filename: f });
+const { gameConfig: cfg, SfxSynth: Syn, SfxPrints, Weapons } = vm.runInContext('({ gameConfig, SfxSynth, SfxPrints, Weapons })', ctx);
 
 // Every foley table with the action it rides on, as ui/app.js reads them:
 // a magazine reload (reload.foley.tac / .empty), a phase of a shell reload
-// (reload.foley[phase]) and the bolt or pump cycle (cycleFoley).
+// (reload.foley[phase]), the bolt or pump cycle (cycleFoley) and the
+// inspection (inspect.foley.look / .out).
 function foleyTables() {
     const out = [];
     for (const id in cfg.weapons) {
@@ -21,6 +22,10 @@ function foleyTables() {
         }
         if (def.cycleFoley) out.push({ id, key: 'cycle', act: { type: 'cycle', dur: def.cycle }, cues: def.cycleFoley });
     }
+    // The inspection, every gun's: the look, and the gun coming back when it is cut short.
+    const I = cfg.inspect;
+    out.push({ id: 'inspect', key: 'look', act: { type: 'inspect', phase: 'look', dur: I.dur, marks: I.marks }, cues: I.foley.look });
+    out.push({ id: 'inspect', key: 'out', act: { type: 'inspect', phase: 'out', dur: I.cancel }, cues: I.foley.out });
     return out;
 }
 
@@ -119,17 +124,6 @@ test('the AKM shot is heavier than the M4A1: louder blast, longer low boom', () 
     assert.ok(rms(ak, 50, 150) > rms(m4, 50, 150) * 1.4, 'boom');
 });
 
-test('the M870 and M700 shots are heavier than the AKM: every take has a louder blast and a fuller body than its loudest', () => {
-    const rms = (x, a, b) => { let e = 0; for (let i = a * 48; i < b * 48; i++) e += x[i] ** 2; return Math.sqrt(e / ((b - a) * 48)); };
-    const ak = [1, 2, 3].map(s => Syn.render('akmShot', 48000, s));
-    const akBlast = Math.max(...ak.map(x => rms(x, 0, 50))), akBody = Math.max(...ak.map(x => rms(x, 50, 150)));
-    for (const name of ['m870Shot', 'm700Shot']) for (let seed = 1; seed <= cfg.audio.takes; seed++) {
-        const x = Syn.render(name, 48000, seed);
-        assert.ok(rms(x, 0, 50) > akBlast, `${name} take ${seed}: blast`);
-        assert.ok(rms(x, 50, 150) > akBody * 1.2, `${name} take ${seed}: body`);
-    }
-});
-
 test('the 9 mm shots are far louder than their reload foley', () => {
     const peak = x => x.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
     for (const id of ['pistol', 'mp5']) {
@@ -162,30 +156,58 @@ function tailDb(x, p) {
     return worst;
 }
 
-test('every take of the 9 mm, M870 and M700 shots peaks alike, a little under the mix ceiling, and the tail is short', () => {
+test('every take of the 9 mm, M870 and M700 shots peaks alike, a little under the mix ceiling, and the 9 mm tail is short', () => {
     for (const name of ['g17Shot', 'mp5Shot', 'm870Shot', 'm700Shot']) {
-        // The M870 and M700 rumble on below the foley's band: only above 250 Hz must their tail be short.
-        const deep = name === 'm870Shot' || name === 'm700Shot', peaks = [];
+        // The M700 carries its clip's own outdoor room (a print): no short tail.
+        const print = name === 'm700Shot', peaks = [];
         for (let seed = 1; seed <= cfg.audio.takes; seed++) {
             const x = Syn.render(name, 48000, seed);
             let p = 0; for (const v of x) p = Math.max(p, Math.abs(v));
             peaks.push(20 * Math.log10(p * cfg.audio.synthLevel));
             // From a quarter second on, every 20 ms is 25 dB under the peak
             // (RMS, as tools/ref/sound.py envelope measures it).
-            const db = tailDb(deep ? filtered(x, 'high', 250) : x, p);
-            assert.ok(db < -25, `${name} take ${seed}: ${db.toFixed(1)} dB after 0.25 s`);
+            const db = tailDb(x, p);
+            assert.ok(print || db < -25, `${name} take ${seed}: ${db.toFixed(1)} dB after 0.25 s`);
         }
         for (const p of peaks) assert.ok(p > -4 && p < -2, `${name}: ${p.toFixed(1)} dBFS`);
         assert.ok(Math.max(...peaks) - Math.min(...peaks) < 0.5, `${name}: takes ${peaks.map(p => p.toFixed(1))}`);
     }
 });
 
-test('the M870 and M700 shots are deep: their low rumble (under 150 Hz) rolls on far louder than the AKM shot does', () => {
-    const low = (name, seed) => { const x = Syn.render(name, 48000, seed); let p = 0; for (const v of x) p = Math.max(p, Math.abs(v)); return tailDb(filtered(x, 'low', 150), p); };
-    const ak = Math.max(...[1, 2, 3].map(s => low('akmShot', s)));
-    for (const name of ['m870Shot', 'm700Shot']) for (let seed = 1; seed <= cfg.audio.takes; seed++) {
-        const db = low(name, seed);
-        assert.ok(db > ak + 6, `${name} take ${seed}: rumble ${db.toFixed(1)} dB under the peak, the AKM's ${ak.toFixed(1)}`);
+test('the M700 shot follows its clip: band levels over the blast, body and tail within 2.5 dB on average, take by take, and the clip room in the tail', () => {
+    const M = Syn.print;
+    for (const [name, pn] of [['m700Shot', 'm700']]) {
+        // check: the clip's own levels per window and band, kept with the print.
+        const P = SfxPrints[pn], want = P.check, top = Math.max(...want.flat());
+        for (let seed = 1; seed <= cfg.audio.takes; seed++) {
+            const x = Syn.render(name, 48000, seed), have = M.windows(M.measure(x, 48000, P.grid), P.grid);
+            // Within 40 dB of the top, weighted by level, around one offset (the mix level).
+            const d = [], w = [];
+            want.forEach((r, i) => r.forEach((v, b) => { if (v > top - 40) { d.push(have[i][b] - v); w.push(Math.pow(10, (v - top) / 20)); } }));
+            const W = w.reduce((a, v) => a + v, 0), mean = d.reduce((a, v, i) => a + v * w[i], 0) / W;
+            const off = d.reduce((a, v, i) => a + Math.abs(v - mean) * w[i], 0) / W;
+            const worst = Math.max(...d.map((v, i) => (w[i] > 0.3 ? Math.abs(v - mean) : 0)));
+            assert.ok(off < 2.5 && worst < 10, `${name} take ${seed}: ${off.toFixed(2)} dB off on average, ${worst.toFixed(1)} dB in a loud band`);
+            const p = Syn.render(name, 48000, seed, true);
+            let e = 0; for (const v of p.tail) e += v * v;
+            assert.ok(Math.sqrt(e / p.tail.length) > 0.01, `${name} take ${seed}: no room in the tail`);
+        }
+    }
+});
+
+test('the M870 shot is in the same style as the rifles but heavier: its blast dies away like the AKM shot, with more low end', () => {
+    const rms = (x, a, b) => { let e = 0; for (let i = a * 48; i < b * 48; i++) e += x[i] ** 2; return 10 * Math.log10(e / ((b - a) * 48)); };
+    const peak = x => { let p = 0; for (const v of x) p = Math.max(p, Math.abs(v)); return 20 * Math.log10(p); };
+    const ak = Syn.render('akmShot', 48000, 1), akL = filtered(ak, 'low', 150);
+    for (let seed = 1; seed <= cfg.audio.takes; seed++) {
+        const x = Syn.render('m870Shot', 48000, seed), p = peak(x), a = peak(ak);
+        // At 100-120 ms and 250-270 ms, within 5 dB (under each one's peak) of the AKM's.
+        for (const t of [100, 250]) {
+            const d = (rms(x, t, t + 20) - p) - (rms(ak, t, t + 20) - a);
+            assert.ok(Math.abs(d) < 5, `m870Shot take ${seed} at ${t} ms: ${d.toFixed(1)} dB against the AKM`);
+        }
+        // Under 150 Hz over the first 150 ms, louder against the peak than the AKM.
+        assert.ok(rms(filtered(x, 'low', 150), 0, 150) - p > rms(akL, 0, 150) - a, `m870Shot take ${seed}: low end`);
     }
 });
 

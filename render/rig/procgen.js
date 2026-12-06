@@ -4,7 +4,8 @@
 // Reusable: no game rules, only three.js.
 //   fbm(size, { period, periodY, octaves, gain, seed })   fractal noise, ~0..1
 //   surface(size, paint, { normal })   paint(x, y, i, out) fills out.r/g/b
-//     (0..1, sRGB), out.h (height) and out.rough (0..1); returns
+//     (0..1, sRGB), out.h (height), out.rough (0..1) and out.a (alpha,
+//     default 1); returns
 //     { map, normalMap, roughnessMap } ready for MeshStandardMaterial
 //   roundBox(w, h, d, r, tile, long)   box with rounded edges, UVs in metres / tile
 //   scaleUv(geo, su, sv)   stretch a geometry's UVs (cylinders to metres)
@@ -12,6 +13,8 @@
 //     profiles (non-indexed, crease-angle normals, UVs in metres), merge(geos)
 //   macroVariation(material, tex, scale, amount)   world-space albedo variation
 //     that hides texture tiling on big surfaces
+//   surfaceHR(size, paint) / triplanar(material, o)   textures mapped by
+//     position for meshes without UVs (skinned ones at rest), bumped by height
 const Procgen = (() => {
     function rng(seed) {
         let s = (seed >>> 0) || 1;
@@ -90,12 +93,12 @@ const Procgen = (() => {
 
     function surface(size, paint, o = {}) {
         const col = new Uint8Array(size * size * 4), rough = new Uint8Array(size * size * 4), h = new Float32Array(size * size);
-        const px = { r: 0, g: 0, b: 0, h: 0, rough: 1 };
+        const px = { r: 0, g: 0, b: 0, h: 0, rough: 1, a: 1 };
         for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
             const i = y * size + x;
-            px.h = 0; px.rough = 1;
+            px.h = 0; px.rough = 1; px.a = 1;
             paint(x, y, i, px);
-            col[i * 4] = clamp01(px.r) * 255; col[i * 4 + 1] = clamp01(px.g) * 255; col[i * 4 + 2] = clamp01(px.b) * 255; col[i * 4 + 3] = 255;
+            col[i * 4] = clamp01(px.r) * 255; col[i * 4 + 1] = clamp01(px.g) * 255; col[i * 4 + 2] = clamp01(px.b) * 255; col[i * 4 + 3] = clamp01(px.a) * 255;
             // three reads roughness from green (and metalness from blue).
             rough[i * 4] = 255; rough[i * 4 + 1] = clamp01(px.rough) * 255; rough[i * 4 + 2] = 255; rough[i * 4 + 3] = 255;
             h[i] = px.h;
@@ -321,6 +324,69 @@ const Procgen = (() => {
         return mat;
     }
 
-    return { rng, smooth, clamp01, fbm, contrast, stamp, dataTex, surface, roundBox, scaleUv, macroVariation,
+    // Colour and a packed height (r) / roughness (g) map, for triplanar().
+    function surfaceHR(size, paint) {
+        const col = new Uint8Array(size * size * 4), hr = new Uint8Array(size * size * 4);
+        const px = { r: 0, g: 0, b: 0, h: 0, rough: 1 };
+        for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+            const i = y * size + x;
+            px.h = 0; px.rough = 1;
+            paint(x, y, i, px);
+            col[i * 4] = clamp01(px.r) * 255; col[i * 4 + 1] = clamp01(px.g) * 255; col[i * 4 + 2] = clamp01(px.b) * 255; col[i * 4 + 3] = 255;
+            hr[i * 4] = clamp01(px.h) * 255; hr[i * 4 + 1] = clamp01(px.rough) * 255; hr[i * 4 + 2] = 0; hr[i * 4 + 3] = 255;
+        }
+        return { map: dataTex(size, col, true), hr: dataTex(size, hr, false) };
+    }
+
+    // Triplanar mapping in the mesh's own space, for meshes with no UVs
+    // (signed-distance meshes). A skinned mesh is mapped at rest, so the
+    // pattern stays on the cloth as it bends. o: { map, hr (surfaceHR's),
+    // tile (metres a copy covers), bump (metres of height at hr.r = 1),
+    // look: { color, rough, bump } } where look is what a 'look' vertex
+    // attribute (0..1) mixes toward: a plain dyed fabric with the same weave.
+    // Bumps come from the height's change across each pixel, so they need
+    // no tangents and keep their depth at any distance.
+    function triplanar(mat, o) {
+        const look = !!o.look;
+        mat.onBeforeCompile = sh => {
+            sh.uniforms.tAlb = { value: o.map };
+            sh.uniforms.tHr = { value: o.hr };
+            sh.uniforms.tri = { value: new THREE.Vector4(1 / o.tile, o.bump || 0, o.sharp || 4, look ? o.look.bump || o.bump || 0 : 0) };
+            if (look) sh.uniforms.lookCol = { value: new THREE.Color(o.look.color) }, sh.uniforms.lookRough = { value: o.look.rough };
+            sh.vertexShader = 'varying vec3 vRest; varying vec3 vRestN;\n' + (look ? 'attribute float look; varying float vLook;\n' : '') + sh.vertexShader
+                .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nvRestN = objectNormal;')
+                .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRest = transformed;' + (look ? ' vLook = look;' : ''));
+            sh.fragmentShader = `uniform sampler2D tAlb; uniform sampler2D tHr; uniform vec4 tri; varying vec3 vRest; varying vec3 vRestN;
+                ${look ? 'uniform vec3 lookCol; uniform float lookRough; varying float vLook;' : ''}
+                vec3 triW; vec4 triHr;
+                vec4 triS(sampler2D t, vec3 p) { return texture2D(t, p.zy) * triW.x + texture2D(t, p.xz) * triW.y + texture2D(t, p.xy) * triW.z; }
+                vec3 triBump(vec3 pos, vec3 n, vec2 dH, float fd) {
+                    vec3 sx = dFdx(pos), sy = dFdy(pos);
+                    vec3 r1 = cross(sy, n), r2 = cross(n, sx);
+                    float det = dot(sx, r1) * fd;
+                    return normalize(abs(det) * n - sign(det) * (dH.x * r1 + dH.y * r2));
+                }
+                ` + sh.fragmentShader
+                .replace('#include <map_fragment>', `#include <map_fragment>
+                    vec3 triA = pow(abs(normalize(vRestN)), vec3(tri.z)); triW = triA / (triA.x + triA.y + triA.z);
+                    triHr = triS(tHr, vRest * tri.x);
+                    vec3 triC = triS(tAlb, vRest * tri.x).rgb;
+                    ${look ? 'triC = mix(triC, lookCol * (0.75 + 0.5 * triHr.r), vLook);' : ''}
+                    diffuseColor.rgb *= triC;`)
+                .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+                    roughnessFactor *= ${look ? 'mix(triHr.g, lookRough, vLook)' : 'triHr.g'};`)
+                .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+                    {
+                        vec3 dpx = dFdx(vRest), dpy = dFdy(vRest);
+                        float hx = triS(tHr, (vRest + dpx) * tri.x).r, hy = triS(tHr, (vRest + dpy) * tri.x).r;
+                        float bs = ${look ? 'mix(tri.y, tri.w, vLook)' : 'tri.y'};
+                        normal = triBump(-vViewPosition, normal, vec2(hx - triHr.r, hy - triHr.r) * bs, faceDirection);
+                    }`);
+        };
+        mat.customProgramCacheKey = () => 'tri' + (look ? 'L' : '');
+        return mat;
+    }
+
+    return { rng, smooth, clamp01, fbm, contrast, stamp, dataTex, surface, surfaceHR, triplanar, roundBox, scaleUv, macroVariation,
         shape, sideExtrude, topExtrude, frontExtrude, lathe, knurl, creaseNormals, boxUv, merge };
 })();

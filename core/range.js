@@ -6,19 +6,25 @@ const Range = (() => {
             const y0 = b.y0 || 0;
             return { min: [b.x[0], y0, b.z[0]], max: [b.x[1], y0 + b.h, b.z[1]], mat: b.mat, look: b.look };
         });
-        return { boxes, bounds: cfg.bounds, spawn: cfg.spawn };
+        return { boxes, ground: cfg.ground || [], bounds: cfg.bounds, spawn: cfg.spawn };
     }
 
-    // Nearest solid hit along a ray (unit d), or null. Ground counts as dirt.
+    // Nearest solid hit along a ray (unit d), or null, with the mat and look
+    // of what it hits (and the box, if one). Ground counts as dirt, but on a
+    // patch (cfg.ground) as that patch.
     function raycast(map, o, d, maxT) {
         let best = null;
         if (d.y < -1e-6) {
             const t = -o.y / d.y;
-            if (t > 0 && t < maxT) best = { t, nx: 0, ny: 1, nz: 0, mat: 'dirt' };
+            if (t > 0 && t < maxT) {
+                const x = o.x + d.x * t, z = o.z + d.z * t;
+                const g = map.ground.find(g => x >= g.x[0] && x <= g.x[1] && z >= g.z[0] && z <= g.z[1]);
+                best = { t, nx: 0, ny: 1, nz: 0, mat: g ? g.mat : 'dirt', look: g ? g.look : undefined };
+            }
         }
         for (const b of map.boxes) {
             const h = M.rayBox(o, d, b.min, b.max, best ? best.t : maxT);
-            if (h && (!best || h.t < best.t)) { best = h; best.mat = b.mat; }
+            if (h && (!best || h.t < best.t)) { best = h; best.mat = b.mat; best.look = b.look; best.box = b; }
         }
         if (best) best.point = { x: o.x + d.x * best.t, y: o.y + d.y * best.t, z: o.z + d.z * best.t };
         return best;

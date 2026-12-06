@@ -1,13 +1,15 @@
-// The shooter's body: look angles, walking, sprinting, crouching, jumping
-// and box collision. Look angles are degrees; yaw 0 faces -z, yaw > 0 is
-// turned left, pitch > 0 looks up.
+// The shooter's body: look angles, walking, sprinting, crouching, jumping,
+// leaning round a corner and box collision. Look angles are degrees; yaw 0
+// faces -z, yaw > 0 is turned left, pitch > 0 looks up.
 const Player = (() => {
     function create(cfg, spawn) {
         return {
             x: spawn.x, y: 0, z: spawn.z, vx: 0, vy: 0, vz: 0,
             yaw: spawn.yaw || 0, pitch: 0,
             onGround: true, crouched: false, crouch: 0, height: cfg.height,
-            sprinting: false, sprintLock: false, speed01: 0, stepDist: 0, airTime: 0
+            sprinting: false, sprintLock: false, speed01: 0, stepDist: 0, airTime: 0,
+            // -1 leaned fully left .. 1 fully right (eased toward the input).
+            lean: 0
         };
     }
 
@@ -17,11 +19,24 @@ const Player = (() => {
         p.pitch = M.clamp(p.pitch + dPitch, -cfg.pitchLimit, cfg.pitchLimit);
     }
 
+    // Where the eye is (bullets start there): over the feet, out to the side
+    // and a little lower when leaning.
     function eye(p, cfg) {
-        return { x: p.x, y: p.y + M.lerp(cfg.eye, cfg.crouchEye, M.smooth(0, 1, p.crouch)), z: p.z };
+        const l = p.lean || 0, L = cfg.lean, y = p.yaw * M.RAD;
+        return { x: p.x + Math.cos(y) * L.side * l, y: p.y + M.lerp(cfg.eye, cfg.crouchEye, M.smooth(0, 1, p.crouch)) - L.down * Math.abs(l),
+            z: p.z - Math.sin(y) * L.side * l };
     }
 
-    // input: { move: {f, s}, sprint, crouch, jump, ads }
+    // How much of a full lean to side `dir` (1 right, -1 left) fits before
+    // the head comes within cfg.lean.clear of a wall, 0..1.
+    function leanRoom(p, map, cfg, dir) {
+        const L = cfg.lean, y = p.yaw * M.RAD;
+        const o = { x: p.x, y: p.y + M.lerp(cfg.eye, cfg.crouchEye, M.smooth(0, 1, p.crouch)), z: p.z };
+        const h = Range.raycast(map, o, { x: Math.cos(y) * dir, y: 0, z: -Math.sin(y) * dir }, L.side + L.clear);
+        return h ? M.clamp((h.t - L.clear) / L.side, 0, 1) : 1;
+    }
+
+    // input: { move: {f, s}, sprint, crouch, jump, ads, lean (-1 left, 0, 1 right) }
     // gun: { speed, adsMove } of the weapon in hand; ads: 0..1 aim blend.
     function step(world, input, dt, gun, ads) {
         const cfg = world.cfg.player, p = world.player, map = world.map, ev = world.events;
@@ -105,6 +120,13 @@ const Player = (() => {
             const stride = p.sprinting ? cfg.sprintStride : cfg.stride;
             if (p.stepDist >= stride) { p.stepDist -= stride; ev.push({ type: 'step', sprint: p.sprinting }); }
         } else if (hs < 0.5) p.stepDist = cfg.stride * 0.6;
+
+        // Lean: eases over, stands straight to sprint, and a wall holds the
+        // head back (at once, if the body moved or turned up to one).
+        const want = p.sprinting ? 0 : M.clamp(input.lean || 0, -1, 1);
+        p.lean += ((want ? want * leanRoom(p, map, cfg, Math.sign(want)) : 0) - p.lean) * M.expK(dt, 3 / cfg.lean.time);
+        if (Math.abs(p.lean) < 1e-4 && !want) p.lean = 0;
+        else if (p.lean) p.lean = Math.sign(p.lean) * Math.min(Math.abs(p.lean), leanRoom(p, map, cfg, Math.sign(p.lean)));
     }
 
     function moveAxis(p, map, cfg, axis, delta, r) {
@@ -122,5 +144,5 @@ const Player = (() => {
         if (axis === 'x') p.vx = 0; else p.vz = 0;
     }
 
-    return { create, look, eye, step };
+    return { create, look, eye, leanRoom, step };
 })();

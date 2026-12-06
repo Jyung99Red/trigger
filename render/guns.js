@@ -38,7 +38,10 @@ const Guns = (() => {
             boltMove: 'cycle', emptyMag: 'keep', tacMag: 'keep',
             cycleTilt: { roll: 0.25, pitch: 0.05, yaw: 0.04 },
             tilt: { x: -0.12, y: 0.06, z: -0.02, pitch: 0.6, yaw: 0.25, roll: -0.85 },
-            boltPose: { x: -0.03, y: 0.04, z: 0.02, pitch: 0.14, yaw: 0.08, roll: 0.32 }
+            boltPose: { x: -0.03, y: 0.04, z: 0.02, pitch: 0.14, yaw: 0.08, roll: 0.32 },
+            // Inspected across the view: lower and further than the others,
+            // so the scope and both hands are in sight, even brought close.
+            inspectB: { x: -0.1, y: 0.1, z: -0.14 }, inspectB2: { x: -0.1, y: 0.095, z: -0.06 }
         },
         pistol: {
             // Held up in the right hand and canted while the left fetches a magazine.
@@ -49,7 +52,16 @@ const Guns = (() => {
             // itself; tactical, the same hand pulls it out, and throws it down
             // once the new one is in.
             boltMove: 'rack', emptyMag: 'drop', tacMag: 'toss', newFirst: { tac: true, empty: true },
-            sprint: { x: -0.02, y: -0.08, z: 0.05, pitch: -0.6, yaw: 0.3, roll: 0.2 }
+            sprint: { x: -0.02, y: -0.08, z: 0.05, pitch: -0.6, yaw: 0.3, roll: 0.2 },
+            // Inspected in the right hand, the left still round the grip:
+            // held up, muzzle high, rolled a quarter turn so the right side
+            // of the slide faces the eye; then across, muzzle left. Closer
+            // than a rifle, it is small.
+            inspectHand: ['gripL'],
+            inspectA: { x: -0.08, y: 0.07, z: 0.1, pitch: 0.9, yaw: 0.3, roll: 1.425 },
+            inspectA2: { x: -0.08, y: 0.07, z: 0.02, pitch: 0.9, yaw: 0.56, roll: 1.425 },
+            inspectB: { x: -0.05, y: 0.08, z: 0.02, pitch: 0.15, yaw: 1.35, roll: 0.15 },
+            inspectB2: { x: -0.05, y: 0.075, z: 0.13, pitch: 0.08, yaw: 1.3, roll: 0.25 }
         }
     };
     const m = name => Materials.gun(name);
@@ -194,21 +206,21 @@ const Guns = (() => {
     // barrel). Parts: the flat-top upper ('receiver': rail, the ejection
     // port with the bolt carrier in it and the dust cover hanging open,
     // brass deflector, forward assist), the quad-rail handguard, the barrel
-    // with an A2 flash hider, the folded back-up sights and an M68-style red
-    // dot on a mount ('optic', the gun's sight: a tube you look through,
-    // the dot on its front glass), the lower (flared magazine well, bolt
+    // with an A2 flash hider, the back-up sights (standing: the gun's own
+    // sights), the lower (flared magazine well, bolt
     // catch, magazine release, selector, takedown pins, trigger guard, grip,
     // the buffer tube with its castle nut), the six-position stock, the
     // 30-round magazine, and the charging handle (boltPart). Parts: muzzle
-    // (a device in place of the A2 hider), optic 'iron' (no red dot, the
-    // back-up sights standing up; the eye stays where it was) or another
-    // optic on the rail, under 'vgrip' (a vertical grip on the bottom rail,
+    // (a device in place of the A2 hider), optic 'm68' (an M68-style red dot
+    // on a mount, 'optic': a tube you look through, the dot on its front
+    // glass) or another optic on the rail (either folds the back-up sights
+    // down; the eye stays where it was), under 'vgrip' (a vertical grip on the bottom rail,
     // where the left hand then holds), mag 'ext' (40 rounds, longer).
     // mountMuzzle is where a device's back end sits, mountOptic the rail's
     // top for another optic, mountUnder the bottom rail.
     function m4a1(parts = {}) {
         const g = new THREE.Group(), BY = 0.055, RB = BY + 0.0305, RT = RB + 0.0045, TY = BY + 0.006, SY = BY + 0.066, UX = 0.0128;
-        const optic = parts.optic || 'm68', irons = optic === 'iron', a2 = !parts.muzzle || parts.muzzle === 'a2', vgrip = parts.under === 'vgrip';
+        const optic = parts.optic || 'iron', irons = optic === 'iron', a2 = !parts.muzzle || parts.muzzle === 'a2', vgrip = parts.under === 'vgrip';
 
         // Upper: in three lengths, the middle one with the port cut in its right side.
         const up = new THREE.Group(); up.name = 'receiver'; g.add(up);
@@ -271,7 +283,7 @@ const Guns = (() => {
 
         // Back-up sights on their clamps: the front on the handguard's rail,
         // the rear (its clamp knob on the left) at the back of the upper's.
-        // Folded down under an optic; with none they stand: the front a hood
+        // Folded down under an optic; stock, they stand: the front a hood
         // with the post in its window (the tip on the line of sight), the
         // rear a plate with the aperture, each on its hinge.
         const sights = new THREE.Group(); sights.name = 'sights'; g.add(sights);
@@ -296,7 +308,7 @@ const Guns = (() => {
         }
         Sg.done();
 
-        // Red dot: the mount (base clamped to the rail, its knob on the
+        // Red dot (optic 'm68'): the mount (base clamped to the rail, its knob on the
         // left, a riser, the ring), the sight (objective housing, body,
         // eyepiece: a tube you look through), turrets on top and right, the
         // battery cap on the left. The dot shows on the front glass.
@@ -404,7 +416,7 @@ const Guns = (() => {
         anchor(g, 'mountUnder', 0, BY - HH - 0.0045, -0.335);
         // fit: what a mounted part needs to know (render/attachments.js): a
         // rifle's devices are wider than the barrel, a can goes on a QD hub.
-        g.userData = { hip: [0.22, -0.215, -0.37], hipRot: [0.02, 0.03, -0.03], adsDist: EZ - sz, flash: 0.2,
+        g.userData = { hip: [0.22, -0.215, -0.37], hipRot: [0.02, 0.03, -0.03], adsDist: EZ - sz,
             style: STYLES.m4a1, fit: { muzzle: { r: 0.0093, dev: 0.0118, R: 0.019, L: 0.165, back: 0.022, qd: true }, optic: {} } };
         return g;
     }
@@ -432,7 +444,15 @@ const Guns = (() => {
     // back end sits, mountOptic the side mount's rail (when fitted),
     // mountUnder the lower handguard's belly.
     function akm(parts = {}) {
-        const g = new THREE.Group(), BY = 0.054, GY = BY + 0.03, SY = BY + 0.056, RZ = -0.1785, PZ = -0.5305;
+        const g = new THREE.Group(), BY = 0.054, GY = BY + 0.03, RZ = -0.1785, PZ = -0.5305;
+        // The line of sight SY is the front post's tip, in the middle of the
+        // ears' ellipse (half-axes EA, EB; each ear an arc from F0 to F1),
+        // squashed upright by EK from the top of the front sight's tower TT,
+        // where the ears start. The rear sight and the upper handguard keep
+        // their height under the line of sight: their numbers are for SY at
+        // BY + 0.056 (unsquashed) and move by RY with it.
+        const EA = 0.0105, EB = 0.012, EK = 0.8, F0 = -Math.PI / 3, F1 = 1.13, TT = BY + 0.056 - EB * Math.sin(-F0);
+        const SY = TT + EK * EB * Math.sin(-F0), RY = SY - (BY + 0.056);
         // Half the receiver's width; the inner face of its right wall.
         const RX = 0.015, WX = 0.0105;
         const slant = !parts.muzzle || parts.muzzle === 'slant', sideMount = !!parts.optic && parts.optic !== 'iron';
@@ -515,33 +535,34 @@ const Guns = (() => {
         // the post's tip is what aims.
         const sights = new THREE.Group(); sights.name = 'sights'; g.add(sights);
         const S = kit(sights);
-        S.side('akBlack', [[-0.243, 0.064], [-0.243, 0.093], [-0.239, 0.0985], [-0.204, 0.1003], [-0.196, 0.0998], [-0.196, 0.064]], 0.028, { bevel: 0.002 });
-        S.side('akBlack', [[-0.197, 0.0605], [-0.197, 0.096], [-0.192, 0.0995], [-0.1825, 0.0995], [-0.18, 0.095], [-0.18, 0.0605]], 0.0345, { bevel: 0.0025 });
-        S.side('akBlack', [[-0.238, 0.08], [-0.224, 0.08], [-0.222, 0.087], [-0.226, 0.096], [-0.233, 0.097], [-0.238, 0.09]], 0.0022, { x: 0.0151, bevel: 0.0006 });
-        S.cyl('steel', 0.0022, 0, 0.0009, { dir: [1, 0, 0], x: 0.0162, y: 0.086, z: -0.231, seg: 12 });
-        S.side('akBlack', [[-0.236, 0.0993], [-0.183, 0.1007], [-0.1795, 0.101], [-0.1795, 0.1028], [-0.236, 0.1012]], 0.013, { bevel: 0.0004 });
-        S.box('akBlack', 0.017, 0.0058, 0.009, 0, 0.1005, -0.214, { r: 0.0012 });
-        for (const sx of [-1, 1]) S.box('steel', 0.0016, 0.0035, 0.0045, sx * 0.0093, 0.1005, -0.214, { r: 0.0005 });
+        S.side('akBlack', [[-0.243, 0.064], [-0.243, 0.093], [-0.239, 0.0985], [-0.204, 0.1003], [-0.196, 0.0998], [-0.196, 0.064]], 0.028, { y: RY, bevel: 0.002 });
+        S.side('akBlack', [[-0.197, 0.0605], [-0.197, 0.096], [-0.192, 0.0995], [-0.1825, 0.0995], [-0.18, 0.095], [-0.18, 0.0605]], 0.0345, { y: RY, bevel: 0.0025 });
+        S.side('akBlack', [[-0.238, 0.08], [-0.224, 0.08], [-0.222, 0.087], [-0.226, 0.096], [-0.233, 0.097], [-0.238, 0.09]], 0.0022, { x: 0.0151, y: RY, bevel: 0.0006 });
+        S.cyl('steel', 0.0022, 0, 0.0009, { dir: [1, 0, 0], x: 0.0162, y: 0.086 + RY, z: -0.231, seg: 12 });
+        S.side('akBlack', [[-0.236, 0.0993], [-0.183, 0.1007], [-0.1795, 0.101], [-0.1795, 0.1028], [-0.236, 0.1012]], 0.013, { y: RY, bevel: 0.0004 });
+        S.box('akBlack', 0.017, 0.0058, 0.009, 0, 0.1005 + RY, -0.214, { r: 0.0012 });
+        for (const sx of [-1, 1]) S.box('steel', 0.0016, 0.0035, 0.0045, sx * 0.0093, 0.1005 + RY, -0.214, { r: 0.0005 });
         const nw = 0.0013, nd = 0.0035, PT = SY - 0.0058, U = [];
         for (let i = 0; i <= 8; i++) { const a = -i / 8 * Math.PI; U.push([nw * Math.cos(a), PT - nd + nw + nw * Math.sin(a)]); }
-        S.front('akBlack', [[-0.0068, 0.094], [0.0068, 0.094], [0.0068, PT], [nw, PT], ...U, [-nw, PT], [-0.0068, PT]], 0.0024, { z: RZ, bevel: 0.0003 });
+        S.front('akBlack', [[-0.0068, 0.094 + RY], [0.0068, 0.094 + RY], [0.0068, PT], [nw, PT], ...U, [-nw, PT], [-0.0068, PT]], 0.0024, { z: RZ, bevel: 0.0003 });
         // Front: a ring on the barrel, the block under it (round the
         // cleaning rod's head, the bayonet lug below), the tower with a hole
         // through it, the windage drum in its top, the post on the drum (its
         // tip on the line of sight) between two ears. From behind the ears
-        // read "( | )": arcs of one ellipse round the post's tip, a little
-        // taller than wide, open at the top; the post is half as tall as
-        // they are. Seen from the side they narrow toward the top.
+        // read "( | )": arcs of one ellipse round the post's tip, open at
+        // the top, a little wider than tall (squashed by EK from where they
+        // leave the tower); the post is half as tall as they are. Seen from
+        // the side they narrow toward the top.
         S.lathe('akBlack', [[0, -0.5565], [0.0108, -0.5565], [0.0108, -0.5455], [0, -0.5455]], { y: BY, seg: 24 });
         S.side('akBlack', [[-0.549, BY + 0.01], [-0.549, BY - 0.012], [-0.544, BY - 0.0225], [-0.522, BY - 0.0225], [-0.512, BY - 0.013], [-0.506, BY - 0.01], [-0.506, BY + 0.01],
             [-0.511, BY + 0.0135], [-0.545, BY + 0.0135]], 0.019, { bevel: 0.002 });
         S.box('akBlack', 0.0075, 0.0075, 0.021, 0, BY - 0.0255, -0.534, { r: 0.0012 });
-        // The ears' ellipse (its middle line, the ears' thickness either side), the arc each ear spans.
-        const EA = 0.0105, EB = 0.012, ET = 0.0032, F0 = -Math.PI / 3, F1 = 1.13, TT = SY - EB * Math.sin(-F0);
+        // The ears' thickness either side of the ellipse (see SY).
+        const ET = 0.0032;
         S.side('akBlack', [[-0.5435, BY + 0.012], [-0.5175, BY + 0.012], [-0.519, TT], [-0.542, TT]], 0.0185,
             { bevel: 0.0012, holes: [circle(PZ, BY + 0.024, 0.0042, 18)] });
         const ear = sx => {
-            const on = (d, f) => [-(EA + d) * Math.cos(f), SY + (EB + d) * Math.sin(f)], p = [];
+            const on = (d, f) => [-(EA + d) * Math.cos(f), SY + EK * (EB + d) * Math.sin(f)], p = [];
             for (let i = 0; i <= 12; i++) p.push(on(ET / 2, F0 + (F1 - F0) * i / 12));
             // A round cap on the top end, bulging on along the arc.
             const po = on(ET / 2, F1), pi = on(-ET / 2, F1), m = [(po[0] + pi[0]) / 2, (po[1] + pi[1]) / 2];
@@ -552,7 +573,7 @@ const Guns = (() => {
             p.push([p[p.length - 1][0], TT - 0.0015]);
             return p.map(([x, y]) => [sx < 0 ? x : -x, y]);
         };
-        const EY = SY + (EB + ET / 2) * Math.sin(F1), narrow = v => { v.z *= 1 - 0.5 * Procgen.smooth(TT + 0.003, EY, v.y); };
+        const EY = SY + EK * (EB + ET / 2) * Math.sin(F1), narrow = v => { v.z *= 1 - 0.5 * Procgen.smooth(TT + 0.003, EY, v.y); };
         for (const sx of [-1, 1]) S.front('akBlack', ear(sx), 0.024, { z: PZ, bevel: 0.0007, warp: narrow });
         S.cyl('akBlack', 0.0048, -0.0098, 0.0098, { dir: [1, 0, 0], y: TT - 0.006, z: PZ, seg: 20 });
         S.cyl('akBlack', 0.00105, 0, SY - TT + 0.001, { dir: [0, 1, 0], y: TT - 0.001, z: PZ, seg: 12 });
@@ -582,8 +603,9 @@ const Guns = (() => {
         // rifle), the lower with palm swells low on its sides, the steel
         // band holding the lower's front and its lever.
         const hg = new THREE.Group(); hg.name = 'handguard'; g.add(hg);
-        const H = kit(hg), upper = [[-0.0158, GY - 0.0125], [0.0158, GY - 0.0125]];
-        for (let i = 0; i <= 16; i++) { const a = -0.42 + i / 16 * (Math.PI + 0.84); upper.push([0.0168 * Math.cos(a), GY + 0.0008 + 0.0168 * Math.sin(a)]); }
+        // The upper's top half is lowered with the line of sight (RY).
+        const H = kit(hg), upper = [[-0.0158, GY - 0.0125], [0.0158, GY - 0.0125]], UT = 0.0168 + RY;
+        for (let i = 0; i <= 16; i++) { const a = -0.42 + i / 16 * (Math.PI + 0.84), s = Math.sin(a); upper.push([0.0168 * Math.cos(a), GY + 0.0008 + (s > 0 ? UT : 0.0168) * s]); }
         H.front('wood', upper, 0.105, { z: -0.2955, bevel: 0.004, seg: 3 });
         const swell = v => { v.x *= 0.86 + 0.14 * Math.exp(-(((v.z + 0.262) / 0.042) ** 2)) * Procgen.smooth(BY + 0.006, BY - 0.012, v.y); };
         H.side('wood', [[-0.33, 0.0635], [-0.1935, 0.0635], [-0.1935, 0.026], [-0.2, 0.0195], [-0.232, 0.0145], [-0.268, 0.0135], [-0.3, 0.0165], [-0.318, 0.022], [-0.33, 0.0265]],
@@ -665,7 +687,7 @@ const Guns = (() => {
         anchor(g, 'mountMuzzle', 0, BY, -0.5565);
         anchor(g, 'mountUnder', 0, 0.0135, -0.262);
         // fit: what a mounted part needs to know (render/attachments.js).
-        g.userData = { hip: [0.22, -0.215, -0.37], hipRot: [0.02, 0.03, -0.03], adsDist: 0.33, flash: 0.26, boltOnFire: true,
+        g.userData = { hip: [0.22, -0.215, -0.37], hipRot: [0.02, 0.03, -0.03], adsDist: 0.33, boltOnFire: true,
             style: STYLES.akm, fit: { muzzle: { r: 0.0078, dev: 0.0115, R: 0.021, L: 0.19, back: 0.02, qd: true }, optic: {} } };
         return g;
     }
@@ -857,7 +879,7 @@ const Guns = (() => {
         anchor(g, 'mountOptic', 0, 0.1105, -0.054);
         anchor(g, 'mountUnder', 0, 0.034, -0.26);
         // fit: what a mounted part needs to know (render/attachments.js).
-        g.userData = { hip: [0.2, -0.2, -0.34], hipRot: [0.02, 0.035, -0.03], adsDist: 0.2, flash: 0.16,
+        g.userData = { hip: [0.2, -0.2, -0.34], hipRot: [0.02, 0.035, -0.03], adsDist: 0.2,
             style: STYLES.mp5, fit: { muzzle: { r: 0.0086, crown: -0.4305, lugs: true }, optic: {} } };
         return g;
     }
@@ -998,28 +1020,39 @@ const Guns = (() => {
         anchor(g, 'sight', 0, SY, 0.0);
         anchor(g, 'mountMuzzle', 0, BY, -0.685);
         anchor(g, 'mountOptic', 0, 0.0935, -0.06);
-        g.userData = { hip: [0.22, -0.215, -0.37], hipRot: [0.02, 0.03, -0.03], adsDist: 0.2, flash: 0.32,
+        g.userData = { hip: [0.22, -0.215, -0.37], hipRot: [0.02, 0.03, -0.03], adsDist: 0.2,
             manualEject: true, caseColor: 0xb3261e, caseScale: 2.6, fit: { muzzle: { r: 0.0114, bore: 0.0093 }, optic: {} },
             style: STYLES.shotgun };
         return g;
     }
 
-    // M700: a Remington 700 action in a black aluminium chassis (slotted
-    // handguard, full-length rail, skeleton stock with a cheek riser), a
-    // heavy barrel with a muzzle brake, a 5x scope in two rings, a
-    // detachable five-round magazine, and a bolt whose handle lifts before
-    // it slides back (userData lift / liftPart, see viewmodel.js).
-    function m700() {
-        const g = new THREE.Group(), BY = 0.074, SY = 0.135;
-        const K = kit(g);
+    // M700: a Remington 700 action in a black aluminium chassis, at real
+    // size, and a bolt whose handle lifts before it slides back (userData
+    // lift / liftPart, see viewmodel.js). Parts: the action and the chassis
+    // centre with the grip and trigger ('receiver'), the slotted handguard
+    // with the full-length rail ('handguard'), the heavy barrel with its
+    // three-port brake ('barrel'), the skeleton stock with its cheek riser
+    // ('stock'), the scope in two rings ('optic'), the detachable
+    // magazine ('mag') and the bolt (boltPart). Parts: muzzle (a device in
+    // place of the brake), optic 'scope6' (a 6x scope with a bigger
+    // objective in higher rings, the eye's line higher with it), mag 'ext'
+    // (ten rounds, a longer box). mountMuzzle is where a device's back end
+    // sits on the barrel's thread.
+    function m700(parts = {}) {
+        const g = new THREE.Group(), BY = 0.074, brake = !parts.muzzle || parts.muzzle === 'brake', big = parts.optic === 'scope6';
+        // The scope's axis: higher rings for the 6x's bigger objective.
+        const SY = big ? 0.139 : 0.135;
+
         // Action: round receiver with the recoil lug ring, the ejection port
-        // on the right, a scope base on top.
+        // on the right, a scope base on top. Chassis centre: up to the middle
+        // of the action, cut down behind it for the bolt handle; the
+        // magazine well and the trigger below.
+        const rec = new THREE.Group(); rec.name = 'receiver'; g.add(rec);
+        const K = kit(rec);
         K.lathe('nitride', [[0, -0.168], [0.0168, -0.168], [0.0176, -0.164], [0.0176, 0.04], [0.0165, 0.046], [0, 0.046]], { y: BY, seg: 32 });
         K.lathe('nitride', [[0, -0.172], [0.0188, -0.172], [0.0188, -0.162], [0, -0.162]], { y: BY, seg: 32 });
         K.box('black', 0.004, 0.011, 0.058, 0.0152, BY + 0.0055, -0.03, { r: 0.001 });
         K.box('anodBlack', 0.019, 0.008, 0.25, 0, 0.094, -0.087, { r: 0.0015 });
-        // Chassis centre: up to the middle of the action, cut down behind it
-        // for the bolt handle; the magazine well and the trigger below.
         K.side('anodBlack', [[-0.212, 0.072], [0.022, 0.072], [0.028, 0.057], [0.074, 0.057], [0.08, 0.062], [0.094, 0.062], [0.094, 0.02], [0.05, 0.018], [0.04, 0.006],
             [-0.03, 0.006], [-0.038, -0.016], [-0.156, -0.016], [-0.164, 0.0], [-0.176, 0.024], [-0.212, 0.03]], 0.054, { bevel: 0.003 });
         // Machined pockets and screw heads on both sides.
@@ -1036,8 +1069,12 @@ const Guns = (() => {
         // Pistol grip: finger groove, palm swell, a little beavertail.
         K.side('black', [[0.006, 0.012], [0.018, -0.012], [0.02, -0.03], [0.016, -0.04], [0.022, -0.052], [0.026, -0.085], [0.034, -0.097], [0.07, -0.095],
             [0.074, -0.086], [0.06, -0.03], [0.064, 0.0], [0.075, 0.012], [0.07, 0.018], [0.03, 0.018]], 0.031, { bevel: 0.007, seg: 3, crease: 65 });
+        K.done();
+
         // Handguard: two slotted side panels, a slotted floor, bevelled lower
-        // corners, a top plate under the rail, an end cap.
+        // corners, a top plate under the rail, an end cap; a QD sling cup on the left.
+        const hg = new THREE.Group(); hg.name = 'handguard'; g.add(hg);
+        const H = kit(hg);
         const z0 = -0.6, z1 = -0.205, slot = (zc, yc, l, h) => {
             const pts = [];
             for (let i = 0; i <= 8; i++) { const a = Math.PI / 2 + i * Math.PI / 8; pts.push([zc - l / 2 + h / 2 + Math.cos(a) * h / 2, yc + Math.sin(a) * h / 2]); }
@@ -1047,75 +1084,111 @@ const Guns = (() => {
         const sideSlots = [], floorSlots = [];
         for (let z = z0 + 0.04; z < z1 - 0.03; z += 0.05) { sideSlots.push(slot(z, 0.071, 0.032, 0.008)); floorSlots.push(slot(z, 0, 0.032, 0.008).map(p => [p[1], p[0]])); }
         for (const sx of [-1, 1]) {
-            K.side('anodBlack', [[z0, 0.054], [z1, 0.054], [z1, 0.094], [z0, 0.094]], 0.004, { x: sx * 0.0235, bevel: 0.0012, holes: sideSlots });
-            K.box('anodBlack', 0.013, 0.004, z1 - z0, sx * 0.0185, 0.048, (z0 + z1) / 2, { rz: sx * Math.PI / 4, r: 0.001 });
+            H.side('anodBlack', [[z0, 0.054], [z1, 0.054], [z1, 0.094], [z0, 0.094]], 0.004, { x: sx * 0.0235, bevel: 0.0012, holes: sideSlots });
+            H.box('anodBlack', 0.013, 0.004, z1 - z0, sx * 0.0185, 0.048, (z0 + z1) / 2, { rz: sx * Math.PI / 4, r: 0.001 });
         }
-        K.top('anodBlack', [[-0.015, z0], [0.015, z0], [0.015, z1], [-0.015, z1]], 0.004, { y: 0.0435, bevel: 0.001, holes: floorSlots });
-        K.box('anodBlack', 0.05, 0.005, z1 - z0, 0, 0.0955, (z0 + z1) / 2, { r: 0.001 });
-        K.side('anodBlack', [[z0 - 0.008, 0.042], [z0, 0.04], [z0, 0.098], [z0 - 0.008, 0.098]], 0.052, { bevel: 0.002 });
-        K.rail('anodBlack', z0, 0.04, 0.098);
-        // QD sling cups on the left.
-        K.cyl('steel', 0.0055, -0.003, 0.003, { dir: [1, 0, 0], x: -0.027, y: 0.06, z: -0.56 });
-        K.cyl('steel', 0.0055, -0.003, 0.003, { dir: [1, 0, 0], x: -0.0245, y: 0.03, z: 0.106 });
-        // Heavy barrel; a three-port muzzle brake.
-        K.lathe('nitride', [[0.0112, -0.762], [0.0112, -0.74], [0.0118, -0.62], [0.0128, -0.42], [0.0136, -0.25], [0.0136, -0.168]], { y: BY, seg: 28 });
-        K.lathe('nitride', [[0.0045, -0.812], [0.0045, -0.818], [0.0128, -0.818], [0.0142, -0.814], [0.0142, -0.766], [0.0125, -0.762], [0.0112, -0.762]], { y: BY, seg: 28 });
-        for (const sx of [-1, 1]) for (const z of [-0.806, -0.792, -0.778]) K.box('black', 0.005, 0.013, 0.007, sx * 0.0124, BY, z, { r: 0.001 });
-        // Stock: hinge block, skeleton frame, cheek riser on two posts, rubber butt pad.
-        K.side('anodBlack', [[0.094, 0.068], [0.118, 0.068], [0.118, 0.018], [0.094, 0.02]], 0.046, { bevel: 0.003 });
-        K.cyl('steel', 0.006, -0.026, 0.026, { dir: [0, 1, 0], y: 0.044, z: 0.107 });
-        K.side('anodBlack', [[0.118, 0.066], [0.3, 0.07], [0.338, 0.072], [0.338, -0.04], [0.322, -0.048], [0.24, -0.014], [0.118, 0.024]], 0.026,
+        H.top('anodBlack', [[-0.015, z0], [0.015, z0], [0.015, z1], [-0.015, z1]], 0.004, { y: 0.0435, bevel: 0.001, holes: floorSlots });
+        H.box('anodBlack', 0.05, 0.005, z1 - z0, 0, 0.0955, (z0 + z1) / 2, { r: 0.001 });
+        H.side('anodBlack', [[z0 - 0.008, 0.042], [z0, 0.04], [z0, 0.098], [z0 - 0.008, 0.098]], 0.052, { bevel: 0.002 });
+        H.rail('anodBlack', z0, 0.04, 0.098);
+        H.cyl('steel', 0.0055, -0.003, 0.003, { dir: [1, 0, 0], x: -0.027, y: 0.06, z: -0.56 });
+        H.done();
+
+        // Heavy barrel, threaded at the muzzle (its face at mountMuzzle); the
+        // three-port brake, unless a device takes its place.
+        const bar = new THREE.Group(); bar.name = 'barrel'; g.add(bar);
+        const B = kit(bar);
+        B.lathe('nitride', [[0, -0.762], [0.0112, -0.762], [0.0112, -0.74], [0.0118, -0.62], [0.0128, -0.42], [0.0136, -0.25], [0.0136, -0.168]], { y: BY, seg: 28 });
+        if (brake) {
+            B.lathe('nitride', [[0.0045, -0.812], [0.0045, -0.818], [0.0128, -0.818], [0.0142, -0.814], [0.0142, -0.766], [0.0125, -0.762], [0.0112, -0.762]], { y: BY, seg: 28 });
+            for (const sx of [-1, 1]) for (const z of [-0.806, -0.792, -0.778]) B.box('black', 0.005, 0.013, 0.007, sx * 0.0124, BY, z, { r: 0.001 });
+        }
+        B.done();
+
+        // Stock: hinge block, skeleton frame, cheek riser on two posts,
+        // rubber butt pad; the rear QD cup on the hinge block.
+        const stock = new THREE.Group(); stock.name = 'stock'; g.add(stock);
+        const St = kit(stock);
+        St.side('anodBlack', [[0.094, 0.068], [0.118, 0.068], [0.118, 0.018], [0.094, 0.02]], 0.046, { bevel: 0.003 });
+        St.cyl('steel', 0.006, -0.026, 0.026, { dir: [0, 1, 0], y: 0.044, z: 0.107 });
+        St.side('anodBlack', [[0.118, 0.066], [0.3, 0.07], [0.338, 0.072], [0.338, -0.04], [0.322, -0.048], [0.24, -0.014], [0.118, 0.024]], 0.026,
             { bevel: 0.004, crease: 50, holes: [[[0.14, 0.05], [0.29, 0.054], [0.316, 0.05], [0.316, -0.018], [0.25, 0.006], [0.142, 0.034]]] });
-        K.side('anodBlack', [[0.16, 0.082], [0.3, 0.084], [0.302, 0.1], [0.29, 0.106], [0.176, 0.104], [0.16, 0.094]], 0.034, { bevel: 0.007, seg: 3, crease: 60 });
-        for (const z of [0.19, 0.275]) K.cyl('steel', 0.004, 0.068, 0.084, { dir: [0, 1, 0], z });
-        K.side('rubber', [[0.338, 0.076], [0.356, 0.078], [0.36, -0.048], [0.338, -0.05]], 0.038, { bevel: 0.007, seg: 3, crease: 60 });
+        St.side('anodBlack', [[0.16, 0.082], [0.3, 0.084], [0.302, 0.1], [0.29, 0.106], [0.176, 0.104], [0.16, 0.094]], 0.034, { bevel: 0.007, seg: 3, crease: 60 });
+        for (const z of [0.19, 0.275]) St.cyl('steel', 0.004, 0.068, 0.084, { dir: [0, 1, 0], z });
+        St.side('rubber', [[0.338, 0.076], [0.356, 0.078], [0.36, -0.048], [0.338, -0.05]], 0.038, { bevel: 0.007, seg: 3, crease: 60 });
+        St.cyl('steel', 0.0055, -0.003, 0.003, { dir: [1, 0, 0], x: -0.0245, y: 0.03, z: 0.106 });
+        St.done();
+
         // Scope: objective bell, tube, turret saddle, magnification ring with
-        // ridges, eyepiece; elevation, windage and parallax knobs; two rings.
-        const ridges = [];
+        // ridges, eyepiece; elevation, windage and parallax knobs; two rings
+        // on the rail. The 6x: a longer, wider bell (50 mm glass) with a
+        // sunshade joint, taller exposed turrets, a throw lever on the
+        // magnification ring, its rings 4 mm higher.
+        const sc = new THREE.Group(); sc.name = 'optic'; g.add(sc);
+        const O = kit(sc), ridges = [];
         for (let i = 0; i < 6; i++) { const z = 0.064 + i * 0.004; ridges.push([0.0182, z], [0.0189, z + 0.001], [0.0189, z + 0.0025], [0.0182, z + 0.0035]); }
-        K.lathe('black', [[0.0212, -0.235], [0.0212, -0.243], [0.0258, -0.246], [0.0268, -0.241], [0.0268, -0.206], [0.0246, -0.199], [0.0159, -0.152],
-            [0.0159, -0.046], [0.0185, -0.042], [0.0185, 0.016], [0.0159, 0.02], [0.0159, 0.058], [0.0182, 0.062], ...ridges, [0.0182, 0.09],
+        const bell = big
+            ? [[0.0262, -0.322], [0.0262, -0.331], [0.0294, -0.334], [0.0305, -0.329], [0.0305, -0.296], [0.031, -0.295], [0.031, -0.29], [0.0305, -0.289],
+                [0.0305, -0.252], [0.0282, -0.244], [0.0159, -0.168]]
+            : [[0.0212, -0.235], [0.0212, -0.243], [0.0258, -0.246], [0.0268, -0.241], [0.0268, -0.206], [0.0246, -0.199], [0.0159, -0.152]];
+        O.lathe('black', [...bell, [0.0159, -0.046], [0.0185, -0.042], [0.0185, 0.016], [0.0159, 0.02], [0.0159, 0.058], [0.0182, 0.062], ...ridges, [0.0182, 0.09],
             [0.0204, 0.096], [0.021, 0.136], [0.0214, 0.142], [0.018, 0.145], [0.018, 0.139]], { y: SY, seg: 36 });
-        K.knurl('black', 0.0112, 0.012, { dir: [0, 1, 0], y: SY + 0.024, z: -0.012, n: 22 });
-        K.cyl('black', 0.0098, -0.005, 0.005, { dir: [0, 1, 0], y: SY + 0.0165, z: -0.012 });
-        K.knurl('black', 0.0105, 0.011, { dir: [1, 0, 0], x: 0.023, y: SY, z: -0.012, n: 22 });
-        K.knurl('black', 0.0135, 0.01, { dir: [-1, 0, 0], x: -0.022, y: SY, z: -0.012, n: 26 });
-        for (const z of [-0.118, 0.028]) {
-            K.lathe('anodBlack', [[0.0159, -0.008], [0.0198, -0.008], [0.0203, -0.006], [0.0203, 0.006], [0.0198, 0.008], [0.0159, 0.008]], { y: SY, z, seg: 32 });
-            K.box('anodBlack', 0.03, 0.013, 0.017, 0, 0.1105, z, { r: 0.002 });
-            K.cyl('steel', 0.0035, -0.005, 0.005, { dir: [1, 0, 0], x: 0.017, y: 0.108, z });
+        if (big) {
+            O.knurl('black', 0.0122, 0.016, { dir: [0, 1, 0], y: SY + 0.029, z: -0.012, n: 24 });
+            O.cyl('black', 0.0102, -0.007, 0.007, { dir: [0, 1, 0], y: SY + 0.0175, z: -0.012 });
+            O.knurl('black', 0.0112, 0.013, { dir: [1, 0, 0], x: 0.025, y: SY, z: -0.012, n: 22 });
+            O.knurl('black', 0.0165, 0.011, { dir: [-1, 0, 0], x: -0.023, y: SY, z: -0.012, n: 30 });
+            O.box('black', 0.004, 0.011, 0.006, 0.012, SY + 0.019, 0.075, { rz: -0.55, r: 0.001 });
+        } else {
+            O.knurl('black', 0.0112, 0.012, { dir: [0, 1, 0], y: SY + 0.024, z: -0.012, n: 22 });
+            O.cyl('black', 0.0098, -0.005, 0.005, { dir: [0, 1, 0], y: SY + 0.0165, z: -0.012 });
+            O.knurl('black', 0.0105, 0.011, { dir: [1, 0, 0], x: 0.023, y: SY, z: -0.012, n: 22 });
+            O.knurl('black', 0.0135, 0.01, { dir: [-1, 0, 0], x: -0.022, y: SY, z: -0.012, n: 26 });
         }
-        K.done();
-        const lensF = new THREE.Mesh(new THREE.CircleGeometry(0.0212, 28), m('lens')); lensF.position.set(0, SY, -0.236); lensF.rotation.y = Math.PI; g.add(lensF);
-        const lensR = new THREE.Mesh(new THREE.CircleGeometry(0.018, 28), m('lens')); lensR.position.set(0, SY, 0.14); g.add(lensR);
+        // A ring's base: from the rail up into the ring's bottom.
+        const RB0 = 0.104, RB1 = SY - 0.018;
+        for (const z of [-0.118, 0.028]) {
+            O.lathe('anodBlack', [[0.0159, -0.008], [0.0198, -0.008], [0.0203, -0.006], [0.0203, 0.006], [0.0198, 0.008], [0.0159, 0.008]], { y: SY, z, seg: 32 });
+            O.box('anodBlack', 0.03, RB1 - RB0, 0.017, 0, (RB0 + RB1) / 2, z, { r: 0.002 });
+            O.cyl('steel', 0.0035, -0.005, 0.005, { dir: [1, 0, 0], x: 0.017, y: 0.108, z });
+        }
+        O.done();
+        const lensF = new THREE.Mesh(new THREE.CircleGeometry(big ? 0.0262 : 0.0212, 28), m('lens'));
+        lensF.position.set(0, SY, big ? -0.323 : -0.236); lensF.rotation.y = Math.PI; sc.add(lensF);
+        const lensR = new THREE.Mesh(new THREE.CircleGeometry(0.018, 28), m('lens')); lensR.position.set(0, SY, 0.14); sc.add(lensR);
 
         // Bolt: turns about the bore (the handle lifts), then slides back.
         const bolt = new THREE.Group(); bolt.name = 'boltPart'; bolt.position.set(0, BY, 0.03);
         bolt.userData = { travel: 0.088, lift: 1.05, liftPart: 0.3 }; g.add(bolt);
-        const B = kit(bolt), hand = [0.046, -0.018, 0.02], hl = Math.hypot(...hand), knob = [0.006 + hand[0], hand[1], 0.006 + hand[2]];
-        B.lathe('steel', [[0.0095, -0.12], [0.0095, 0.012], [0, 0.012]], { seg: 20 });
-        B.lathe('nitride', [[0, 0.012], [0.0142, 0.012], [0.0148, 0.02], [0.0135, 0.046], [0.008, 0.05], [0, 0.05]], { seg: 24 });
-        B.lathe('steel', [[0, 0], [0.0042, 0], [0.0036, hl], [0, hl]], { dir: hand, x: 0.006, z: 0.006, seg: 14 });
-        B.knurl('black', 0.0105, 0.024, { dir: hand, x: knob[0], y: knob[1], z: knob[2], n: 14, depth: 0.12 });
-        B.done();
+        const Bo = kit(bolt), hand = [0.046, -0.018, 0.02], hl = Math.hypot(...hand), knob = [0.006 + hand[0], hand[1], 0.006 + hand[2]];
+        Bo.lathe('steel', [[0.0095, -0.12], [0.0095, 0.012], [0, 0.012]], { seg: 20 });
+        Bo.lathe('nitride', [[0, 0.012], [0.0142, 0.012], [0.0148, 0.02], [0.0135, 0.046], [0.008, 0.05], [0, 0.05]], { seg: 24 });
+        Bo.lathe('steel', [[0, 0], [0.0042, 0], [0.0036, hl], [0, hl]], { dir: hand, x: 0.006, z: 0.006, seg: 14 });
+        Bo.knurl('black', 0.0105, 0.024, { dir: hand, x: knob[0], y: knob[1], z: knob[2], n: 14, depth: 0.12 });
+        Bo.done();
         anchor(bolt, 'bolt', knob[0], knob[1], knob[2]);
 
-        // Magazine: a steel box with ribbed sides, a polymer floor plate.
+        // Magazine: a steel box with ribbed sides, a polymer floor plate;
+        // the ten-round one EXT longer.
+        const EXT = parts.mag === 'ext' ? 0.034 : 0;
         const magG = new THREE.Group(); magG.name = 'mag'; magG.position.set(0, -0.016, -0.097); g.add(magG);
         const Mg = kit(magG);
-        Mg.side('nitride', [[-0.046, 0.04], [0.036, 0.04], [0.038, -0.044], [-0.044, -0.044]], 0.025, { bevel: 0.0015 });
-        Mg.side('black', [[-0.05, -0.044], [0.04, -0.044], [0.042, -0.051], [0.036, -0.056], [-0.046, -0.056], [-0.052, -0.05]], 0.03, { bevel: 0.003 });
-        for (const sx of [-1, 1]) Mg.box('nitride', 0.002, 0.07, 0.006, sx * 0.0128, -0.006, -0.03, { r: 0.0008 });
+        Mg.side('nitride', [[-0.046, 0.04], [0.036, 0.04], [0.038, -0.044 - EXT], [-0.044, -0.044 - EXT]], 0.025, { bevel: 0.0015 });
+        Mg.side('black', [[-0.05, -0.044], [0.04, -0.044], [0.042, -0.051], [0.036, -0.056], [-0.046, -0.056], [-0.052, -0.05]], 0.03, { y: -EXT, bevel: 0.003 });
+        for (const sx of [-1, 1]) Mg.box('nitride', 0.002, 0.07 + EXT, 0.006, sx * 0.0128, -0.006 - EXT / 2, -0.03, { r: 0.0008 });
         Mg.done();
 
         anchor(g, 'gripR', 0, -0.005, 0.045);
         anchor(g, 'gripL', 0, 0.032, -0.37);
-        anchor(g, 'magwell', 0, -0.072, -0.1);
+        anchor(g, 'magwell', 0, -0.072 - EXT, -0.1);
         anchor(g, 'eject', 0.026, BY + 0.008, -0.03);
-        anchor(g, 'muzzle', 0, BY, -0.82);
+        anchor(g, 'muzzle', 0, BY, brake ? -0.82 : -0.762);
         anchor(g, 'sight', 0, SY, 0.145);
-        g.userData = { hip: [0.22, -0.21, -0.37], hipRot: [0.02, 0.03, -0.03], adsDist: 0.1, flash: 0.3, manualEject: true,
-            style: STYLES.m700 };
+        anchor(g, 'mountMuzzle', 0, BY, -0.762);
+        // fit: a .30 can on a QD hub, or a four-prong hider, where the brake
+        // was (render/attachments.js).
+        g.userData = { hip: [0.22, -0.21, -0.37], hipRot: [0.02, 0.03, -0.03], adsDist: 0.1, manualEject: true,
+            style: STYLES.m700, fit: { muzzle: { r: 0.0112, dev: 0.0142, R: 0.022, L: 0.2, back: 0.026, qd: true } } };
         return g;
     }
 
@@ -1242,7 +1315,7 @@ const Guns = (() => {
         anchor(g, 'mountMuzzle', 0, BY, -0.1592);
         anchor(g, 'mountUnder', 0, 0.0172, -0.126);
         // fit: what a mounted part needs to know (render/attachments.js).
-        g.userData = { hip: [0.15, -0.15, -0.38], hipRot: [0.03, 0.05, -0.05], adsDist: 0.4, flash: 0.14, boltOnFire: true,
+        g.userData = { hip: [0.15, -0.15, -0.38], hipRot: [0.03, 0.05, -0.05], adsDist: 0.4, boltOnFire: true,
             style: STYLES.pistol, fit: { muzzle: { r: 0.0065, crown }, optic: { slide: true } } };
         return g;
     }

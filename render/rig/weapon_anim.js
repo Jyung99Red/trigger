@@ -1,8 +1,9 @@
 // Turns what a gun is doing into a first-person pose, as plain numbers:
 // recoil kick, aim-down-sights blend, sprint, holster/draw, a reload
 // choreography (magazine out, new one in, then the bolt or slide), shell
-// by shell loading, bolt-action and pump cycling, turn sway, walk bob,
-// strafe lean, breathing, jump and landing.
+// by shell loading, bolt-action and pump cycling, turn sway (and a lag
+// as the view rolls over into a lean), walk bob, strafe lean, breathing, jump and landing, and an inspection (a look
+// over the gun, both sides).
 //
 // Reusable: no three.js, no game rules. The caller feeds the action state
 // each frame (so the animation always matches the game's timing) and calls
@@ -28,11 +29,16 @@
 //   camPitch, camYaw, camRoll   radians of camera punch;  camY metres of dip
 // Anchor names a viewmodel must resolve: gripL gripR magwell magwellLow bolt
 //   boltOff boltUp release releaseOff port portLow, pouch / pouchR (off
-//   screen, low left / low right), and for a shotgun that chambers a round
-//   through the ejection port, ejPort and ejPortOff (beside it).
+//   screen, low left / low right), for a shotgun that chambers a round
+//   through the ejection port, ejPort and ejPortOff (beside it), and the
+//   ones a style's inspectHand names (by default under: below the receiver
+//   at the front of the well, and side: beside the receiver on the left).
 const WeaponAnim = (() => {
     const DEFAULTS = {
         swayRot: 0.0016, swayPos: 0.00012, swayMax: 0.09,
+        // Rolling the view (a lean) leaves the gun rolled back this much per
+        // degree a second, and shifted this many metres.
+        swayRoll: 0.0006, swayRollX: 0.00006,
         bob: { x: 0.011, y: 0.007, roll: 0.025 }, sprintBob: { x: 0.03, y: 0.02, roll: 0.06 },
         breathe: 0.0018, strafeRoll: 0.07, adsDip: 0.012,
         // Gun poses: sprinting; tilted so the magazine well faces the left
@@ -72,8 +78,23 @@ const WeaponAnim = (() => {
         // Shotgun chambering through the ejection port: the gun upright,
         // the port toward the camera.
         portTilt: { x: -0.06, y: 0.1, z: 0.02, pitch: 0.95, yaw: 0.1, roll: 1.1 },
-        // The action poses (reload tilt, bolt, shells, cycling) follow their
-        // targets through a slightly bouncy spring: weight and settle.
+        // Inspecting, as in the showcase clip: the gun comes up close, muzzle
+        // high and to the left, rolled over (top down and left, magazine up
+        // and right) so its right side faces the eye (inspectA); after a
+        // moment taken away, the muzzle swung 15 degrees further left
+        // (inspectA2), and held; rolls back over its top as it turns across
+        // the view out there, muzzle left, its left side shown (inspectB,
+        // far); after a moment brought back close (inspectB2) and held;
+        // then back. inspectHand: where the left hand holds it, the first in
+        // A and the last in B; any between are passed on the turn (it lets
+        // go and takes hold again round the side).
+        inspectA: { x: -0.06, y: 0.05, z: 0.06, pitch: 0.83, yaw: 0.8, roll: 2.125 },
+        inspectA2: { x: -0.06, y: 0.05, z: -0.04, pitch: 0.83, yaw: 1.06, roll: 2.125 },
+        inspectB: { x: -0.06, y: 0.13, z: -0.05, pitch: 0.16, yaw: 1.35, roll: 0.12 },
+        inspectB2: { x: -0.06, y: 0.12, z: 0.05, pitch: 0.08, yaw: 1.3, roll: 0.22 },
+        inspectHand: ['under', 'side', 'under'],
+        // The action poses (reload tilt, bolt, shells, cycling, inspecting)
+        // follow their targets through a slightly bouncy spring: weight and settle.
         settle: { k: 230, c: 19 }
     };
     const DOF = ['x', 'y', 'z', 'pitch', 'yaw', 'roll'];
@@ -225,11 +246,45 @@ const WeaponAnim = (() => {
         return { wTilt, wBolt, dip, left, right, mag, mag2, bolt };
     }
 
+    // An inspection `time` seconds into `dur`, with its marks (fractions of
+    // dur: up, the first pose reached; away .. far, the move from it to the
+    // second's far end (inspectA2); turn .. turned, the turn to the second;
+    // back .. near, the move from it to the second's near end (inspectB2);
+    // down, leaving it. Without away / far or back / near, the gun drifts
+    // over the whole hold). Returns the gun's offset (off, per DOF), its
+    // weight (w, 0 at rest) and the left hand. Cut short, `back` (0..1) is
+    // how far the gun has come back from where it was at `time`.
+    function inspectPose(time, dur, mk, style = {}, back = 0) {
+        const s = { ...DEFAULTS, ...style }, P = n => ({ ...DEFAULTS[n], ...style[n] });
+        const A1 = P('inspectA'), A2 = P('inspectA2'), B1 = P('inspectB'), B2 = P('inspectB2');
+        const up = mk.up * dur, tn = mk.turn * dur, td = mk.turned * dur, dn = mk.down * dur, at = (m, d) => (m === undefined ? d : m * dur);
+        const wA = smooth(0, up, time) * (1 - smooth(tn, td, time)), wB = smooth(tn, td, time) * (1 - smooth(dn, dur, time));
+        const dA = smooth(at(mk.away, up), at(mk.far, tn), time), dB = smooth(at(mk.back, td), at(mk.near, dn), time), k = 1 - smooth(0, 1, back);
+        const off = {};
+        for (const d of DOF) {
+            const a = (A1[d] || 0) + ((A2[d] || 0) - (A1[d] || 0)) * dA, b = (B1[d] || 0) + ((B2[d] || 0) - (B1[d] || 0)) * dB;
+            off[d] = (a * wA + b * wB) * k;
+        }
+        // The left hand leaves the forend as the gun comes up and takes its
+        // first hold just before the pose is reached; lets go as the gun
+        // turns (held in the right hand alone), takes the last hold before
+        // it settles; goes back to the forend as it comes down.
+        const H = s.inspectHand, h0 = H[0], h1 = H[H.length - 1], via = H.slice(1, -1), reach = Math.min(0.3, (td - tn) * 0.8);
+        const keys = [[0.08, 'gripL'], [up - 0.06, h0, 'out'], [tn, h0]];
+        via.forEach((v, i) => keys.push([tn + reach * (i + 1) / (via.length + 1), v]));
+        keys.push([tn + reach, h1, 'out'], [dn + 0.05, h1], [dur - 0.06, 'gripL', 'out']);
+        let left = path(monotone(keys, dur), time);
+        // Coming back early: from the nearer hold straight to the forend.
+        if (back > 0) left = { a: left.t < 0.5 ? left.a : left.b, b: 'gripL', t: smooth(0, 0.85, back) };
+        return { off, w: Math.max(wA, wB) * k, left };
+    }
+
     function create(opts = {}) {
         const o = { ...DEFAULTS, ...opts };
         const sp = {
             back: spring(520, 34), rise: spring(420, 26), roll: spring(300, 20), side: spring(380, 28),
             swayYaw: spring(110, 15), swayPitch: spring(110, 15), swayX: spring(90, 14), swayY: spring(90, 14),
+            swayRoll: spring(120, 16), swayRollX: spring(120, 16),
             y: spring(140, 13), jolt: spring(360, 18),
             camPitch: spring(260, 24), camYaw: spring(260, 24), camRoll: spring(200, 18), camY: spring(110, 14)
         };
@@ -284,13 +339,17 @@ const WeaponAnim = (() => {
             },
             // st: {
             //   ads 0..1 eased, sprint bool, stepRate steps/s, grounded, crouch 0..1,
-            //   strafe -1..1, turnYaw / turnPitch degrees turned this frame,
-            //   action { type: idle|draw|holster|reload|cycle|shells, p 0..1, dur seconds,
-            //            kind, marks, phase start|insert|end|pump, or open|port|close (shells) },
+            //   strafe -1..1, turnYaw / turnPitch / turnRoll degrees turned this
+            //   frame (roll > 0: the view's top tipped left),
+            //   action { type: idle|draw|holster|reload|cycle|shells|inspect, p 0..1, dur seconds,
+            //            kind, marks, phase start|insert|end|pump, or open|port|close (shells),
+            //            or look|out (inspect; out: cut short, coming back from
+            //            from { t, dur, marks }, where the look was) },
             //   empty bool, lockBack bool,
             //   style: per-gun overrides of DEFAULTS (sprint, tilt, boltPose, lowered,
             //          shellTilt, portTilt, cycleTilt, cycleHand 'right'|'left', boltMove,
-            //          tacMag, emptyMag, newFirst, pairOff)
+            //          tacMag, emptyMag, newFirst, pairOff, inspectA, inspectA2, inspectB,
+            //          inspectB2, inspectHand)
             // }
             update(dt, st) {
                 t += dt;
@@ -314,6 +373,11 @@ const WeaponAnim = (() => {
                 sp.swayPitch.to = clamp(-pitchRate * o.swayRot * 0.06, -o.swayMax, o.swayMax) * hipK;
                 sp.swayX.to = clamp(yawRate * o.swayPos * 0.06, -0.02, 0.02) * hipK;
                 sp.swayY.to = clamp(-pitchRate * o.swayPos * 0.06, -0.02, 0.02) * hipK;
+                // Leaning over to the right (the view rolling clockwise) leaves
+                // the gun rolled back the other way and lagging to the left.
+                const rollRate = (st.turnRoll || 0) * rate;
+                sp.swayRoll.to = clamp(-rollRate * o.swayRoll, -0.15, 0.15) * aimK;
+                sp.swayRollX.to = clamp(rollRate * o.swayRollX, -0.02, 0.02) * hipK;
 
                 // Walk / sprint bob.
                 const moving = st.grounded ? clamp(st.stepRate / 2.4, 0, 1.4) : 0;
@@ -355,7 +419,11 @@ const WeaponAnim = (() => {
                     busy = Math.max(r.wTilt, r.wBolt);
                     left = r.left; right = r.right; mag = r.mag; mag2 = r.mag2; bolt = r.bolt;
                 } else if (a.type === 'cycle') cyclePose(a.p);
-                else if (a.type === 'shells') {
+                else if (a.type === 'inspect') {
+                    // Cut short (out), the gun comes back from where the look was.
+                    const out = a.phase === 'out', f = out ? a.from : { t: a.p * (a.dur || 1), dur: a.dur || 1, marks: a.marks };
+                    if (f) { const r = inspectPose(f.t, f.dur, f.marks, style, out ? a.p : 0); add(r.off, 1); busy = r.w; left = r.left; }
+                } else if (a.type === 'shells') {
                     // Shell by shell: the loading port rolled toward the feeding
                     // hand, which fetches each round from low off screen and
                     // thumbs it in on the beat. A bolt action fed through the
@@ -408,12 +476,14 @@ const WeaponAnim = (() => {
                 const adsDip = Math.sin(Math.PI * st.ads) * o.adsDip;
                 const sb = sprintBlend * (1 - busy * 0.6);
                 const A = act;
-                pose.x = bobX + sp.side.x * aimK + sp.swayX.x + sb * spr.x + A.x.x + lower * lw.x - strafe * 0.006 * (1 - st.ads);
-                pose.y = bobY + breath + sp.y.x + sp.jolt.x + sp.swayY.x + sb * spr.y + A.y.x + lower * lw.y - adsDip - (st.crouch || 0) * 0.006;
+                pose.x = bobX + sp.side.x * aimK + sp.swayX.x + sp.swayRollX.x + sb * spr.x + A.x.x + lower * lw.x - strafe * 0.006 * (1 - st.ads);
+                // Crouched, the gun sits a little lower at the hip; aimed, the
+                // sight stays on the eye line.
+                pose.y = bobY + breath + sp.y.x + sp.jolt.x + sp.swayY.x + sb * spr.y + A.y.x + lower * lw.y - adsDip - (st.crouch || 0) * 0.006 * aimK;
                 pose.z = sp.back.x + sb * spr.z + A.z.x + lower * lw.z;
                 pose.pitch = (sp.rise.x + sp.swayPitch.x + breath * 0.6) * aimK + sb * spr.pitch + A.pitch.x + lower * lw.pitch;
                 pose.yaw = sp.swayYaw.x * aimK + sb * spr.yaw + A.yaw.x + lower * lw.yaw;
-                pose.roll = sp.roll.x + bobRoll + sb * spr.roll + A.roll.x - strafe * o.strafeRoll * (1 - st.ads * 0.7) + adsDip * 3 + lower * lw.roll;
+                pose.roll = sp.roll.x + sp.swayRoll.x + bobRoll + sb * spr.roll + A.roll.x - strafe * o.strafeRoll * (1 - st.ads * 0.7) + adsDip * 3 + lower * lw.roll;
                 pose.ads = st.ads; pose.lower = Math.max(0, lower);
                 pose.left = left; pose.right = right; pose.mag = mag; pose.mag2 = mag2; pose.bolt = bolt; pose.leftItem = leftItem; pose.rightItem = rightItem;
                 pose.camPitch = sp.camPitch.x; pose.camYaw = sp.camYaw.x; pose.camRoll = sp.camRoll.x; pose.camY = sp.camY.x;
@@ -421,5 +491,5 @@ const WeaponAnim = (() => {
             }
         };
     }
-    return { create, DEFAULTS, reloadPose, path };
+    return { create, DEFAULTS, reloadPose, inspectPose, path };
 })();

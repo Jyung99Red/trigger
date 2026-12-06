@@ -26,9 +26,11 @@ const M = (() => {
         return { x: -Math.sin(y) * c, y: Math.sin(p), z: -Math.cos(y) * c };
     }
 
-    // Ray against an axis-aligned box. Returns { t, nx, ny, nz } or null.
+    // Ray against an axis-aligned box. Returns { t, nx, ny, nz } (where it
+    // goes in, the face's normal) and { out, ox, oy, oz } (where it comes
+    // out, if before maxT, and that face's outward normal), or null.
     function rayBox(o, d, min, max, maxT) {
-        let t0 = 0, t1 = maxT, n = 0, s = 0;
+        let t0 = 0, t1 = maxT, n = 0, s = 0, m = -1, ms = 0;
         for (let i = 0; i < 3; i++) {
             const k = i === 0 ? 'x' : i === 1 ? 'y' : 'z';
             const od = o[k], dd = d[k];
@@ -36,11 +38,12 @@ const M = (() => {
             let a = (min[i] - od) / dd, b = (max[i] - od) / dd, sign = -1;
             if (a > b) { const tmp = a; a = b; b = tmp; sign = 1; }
             if (a > t0) { t0 = a; n = i; s = sign; }
-            if (b < t1) t1 = b;
+            if (b < t1) { t1 = b; m = i; ms = -sign; }
             if (t0 > t1) return null;
         }
         if (t0 <= 0 && s === 0) return null; // started inside
-        return { t: t0, nx: n === 0 ? s : 0, ny: n === 1 ? s : 0, nz: n === 2 ? s : 0 };
+        return { t: t0, nx: n === 0 ? s : 0, ny: n === 1 ? s : 0, nz: n === 2 ? s : 0,
+            out: t1, ox: m === 0 ? ms : 0, oy: m === 1 ? ms : 0, oz: m === 2 ? ms : 0 };
     }
 
     return { clamp, lerp, smooth, RAD, expK, approach, rng, dir, rayBox };

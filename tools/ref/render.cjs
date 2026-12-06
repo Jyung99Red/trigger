@@ -12,7 +12,7 @@
 const fs = require('fs'), vm = require('vm'), path = require('path');
 const root = path.resolve(__dirname, '..', '..');
 const ctx = vm.createContext({ Math, Float32Array });
-for (const f of ['game_config.js', 'core/weapons.js', 'ui/sfx_synth.js']) vm.runInContext(fs.readFileSync(path.join(root, f), 'utf8'), ctx, { filename: f });
+for (const f of ['game_config.js', 'core/weapons.js', 'ui/sfx_prints.js', 'ui/sfx_synth.js']) vm.runInContext(fs.readFileSync(path.join(root, f), 'utf8'), ctx, { filename: f });
 const { gameConfig: cfg, SfxSynth: Syn, Weapons } = vm.runInContext('({ gameConfig, SfxSynth, Weapons })', ctx);
 const SR = 48000, lvl = cfg.audio.synthLevel;
 

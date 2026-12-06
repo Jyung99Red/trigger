@@ -13,6 +13,13 @@
       "runtimeArgs": ["-m", "http.server", "8462", "--bind", "127.0.0.1"],
       "port": 8462,
       "autoPort": false
+    },
+    {
+      "name": "trigger-3",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "http.server", "8464", "--bind", "127.0.0.1"],
+      "port": 8464,
+      "autoPort": false
     }
   ]
 }

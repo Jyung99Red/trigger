@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs'), vm = require('vm'), path = require('path');
 
-const FILES = ['game_config.js', 'core/math.js', 'core/range.js', 'core/player.js', 'core/weapons.js', 'core/targets.js', 'core/sim.js'];
+const FILES = ['game_config.js', 'core/math.js', 'core/range.js', 'core/player.js', 'core/weapons.js', 'core/targets.js', 'core/soldiers.js', 'core/sim.js'];
 function load() {
     const ctx = vm.createContext({ console, Math });
     for (const f of FILES) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', f), 'utf8'), ctx, { filename: f });
@@ -22,7 +22,7 @@ vm.runInContext(`
     function slotOf(id) { return gameConfig.loadout.indexOf(id); }
     // A fresh world with gun \`id\` drawn and ready.
     function ready(id) {
-        const w = Sim.create(gameConfig, 7);
+        const w = Sim.create(gameConfig, 7, undefined, { soldiers: false });
         const s = id ? slotOf(id) : 0;
         if (s > 0) Sim.step(w, input({ slot: s }), DT);
         for (let i = 0; i < 240; i++) Sim.step(w, input(), DT);
@@ -355,7 +355,7 @@ test('an empty shotgun chambers a shell through the port first, then loads the t
                 if (e.type === 'reloadEnd') end = t;
             }
         }
-        return { mag: gunOf(w).mag, act: w.arsenal.action.type, portIn, closed, end: end - gameConfig.autoReload,
+        return { mag: gunOf(w).mag, act: w.arsenal.action.type, portIn, closed, end: end - gameConfig.autoReload, R,
             eject: ev.find(e => e.type === 'cycleBack').eject,
             seq: ev.filter(e => /reload|shellIn|cycle/.test(e.type)).map(e => e.type + (e.port ? ':port' : '')) };
     })()`);
@@ -365,8 +365,10 @@ test('an empty shotgun chambers a shell through the port first, then loads the t
     assert.strictEqual(r.portIn, 1, 'the port shell counts');
     assert.strictEqual(r.closed, 1, 'the pump closes on it before the tube is loaded');
     assert.ok(r.eject, 'opening the empty gun throws out the spent hull');
-    // About 6.5 s from the start of the reload to the gun back up, as in the clip.
-    assert.ok(Math.abs(r.end - 6.5) < 0.1, 'empty reload length ' + r.end);
+    // From the start of the reload to the gun back up: open, port, close, five shells, end
+    // (6.5 s in the clip; the user had it shortened on 2026-12-06).
+    const R = r.R, want = R.open + R.port + R.close + 5 * R.insert + R.end;
+    assert.ok(Math.abs(r.end - want) < 0.1, `empty reload length ${r.end}, want ${want}`);
 });
 
 test('a shot while an empty shotgun loads its tube stops it with no pump, and fires', () => {
@@ -402,28 +404,33 @@ test('a shot while the pump closes on the port shell waits for the gun to come b
     assert.deepStrictEqual(r.seq.slice(0, 3), ['cycleFwd', 'reloadEnd', 'shot']);
 });
 
-test('a shotgun top-up loads the tube only, about 3.9 s for four shells as in the clip', () => {
+test('a shotgun top-up loads the tube only: start, four shells, end', () => {
     const r = run(`(() => {
         const w = ready('shotgun');
         gunOf(w).mag = 2;
         const ev = []; let t = 0, end = -1;
         Sim.step(w, input({ reload: true }), DT);
         while (t < 6) { Sim.step(w, input(), DT); t += DT; for (const e of w.events) { ev.push(e); if (e.type === 'reloadEnd') end = t; } }
-        return { end, seq: ev.filter(e => /shellIn|cycle/.test(e.type)).map(e => e.type + (e.port ? ':port' : '')) };
+        return { end, R: gameConfig.weapons.shotgun.reload, seq: ev.filter(e => /shellIn|cycle/.test(e.type)).map(e => e.type + (e.port ? ':port' : '')) };
     })()`);
     assert.deepStrictEqual(r.seq, ['shellIn', 'shellIn', 'shellIn', 'shellIn']);
-    assert.ok(Math.abs(r.end - 3.92) < 0.1, 'top-up length ' + r.end);
+    const want = r.R.start + 4 * r.R.insert + r.R.end;
+    assert.ok(Math.abs(r.end - want) < 0.1, `top-up length ${r.end}, want ${want}`);
 });
 
 test('bullets stop at walls and the ground', () => {
     const r = run(`(() => {
         const map = Range.build(gameConfig.range);
+        // The firing line stands on a concrete pad; the lanes past it are dirt.
         const down = Range.raycast(map, { x: 0, y: 1.6, z: 0 }, M.dir(0, -45), 100);
+        const field = Range.raycast(map, { x: 3, y: 1.6, z: -6 }, M.dir(0, -45), 100);
         const wall = Range.raycast(map, { x: 0, y: 1.6, z: 0 }, M.dir(180, 0), 100);
         const bench = Range.raycast(map, { x: -5, y: 0.5, z: 0 }, M.dir(0, 0), 100);
-        return { down: [down.mat, +down.t.toFixed(2)], wall: [wall.mat, +wall.t.toFixed(2), wall.nz], bench: [bench.mat, +bench.t.toFixed(2)] };
+        return { down: [down.mat, +down.t.toFixed(2), down.look], field: [field.mat, +field.t.toFixed(2), field.look],
+            wall: [wall.mat, +wall.t.toFixed(2), wall.nz], bench: [bench.mat, +bench.t.toFixed(2)] };
     })()`);
-    assert.deepStrictEqual(r.down, ['dirt', 2.26]);
+    assert.deepStrictEqual(r.down, ['concrete', 2.26, 'pad']);
+    assert.deepStrictEqual(r.field, ['dirt', 2.26, null]);
     assert.deepStrictEqual(r.wall, ['concrete', 13, -1]);
     assert.deepStrictEqual(r.bench, ['wood', 2.7]);
 });
@@ -598,7 +605,7 @@ test('the M870\'s longer tube holds 8: an empty one loads shell by shell up to i
 
 test('a world starts with the parts kept from last time', () => {
     const r = run(`(() => {
-        const w = Sim.create(gameConfig, 7, { mp5: { stock: 'none', optic: 'holo' } });
+        const w = Sim.create(gameConfig, 7, { mp5: { stock: 'none', optic: 'holo' } }, { soldiers: false });
         const g = w.arsenal.slots[slotOf('mp5')], base = gameConfig.weapons.mp5;
         return { parts: g.parts, kickUp: g.def.kickUp, want: base.kickUp * base.parts.stock.none.mul.kickUp };
     })()`);
@@ -633,4 +640,300 @@ test('the indoor range: each of its targets can be shot from its booth, and its 
     for (const t of r.out) assert.ok(t.hit, 'missed target at x ' + t.x);
     assert.ok(r.back && r.back[1] < 30, 'the shot downrange stops in the hall: ' + JSON.stringify(r.back));
     assert.ok(r.side && r.side[1] < 4, 'the shot sideways stops at the wall: ' + JSON.stringify(r.side));
+});
+
+test('an inspection runs from idle for its time, then the gun is ready; not while aiming, sprinting or reloading', () => {
+    const r = run(`(() => {
+        const I = gameConfig.inspect, out = {};
+        for (const id of gameConfig.loadout) {
+            const w = ready(id);
+            const ev = hold(w, 0.02, { inspect: true });
+            const started = count(ev, 'inspect'), during = w.arsenal.action.type;
+            hold(w, I.dur - 0.1);
+            const still = w.arsenal.action.type;
+            hold(w, 0.2);
+            out[id] = { started, during, still, after: w.arsenal.action.type, shot: count(hold(w, 0.05, { firePressed: true }), 'shot') };
+        }
+        const aim = ready('m4a1'); hold(aim, 0.5, { ads: true });
+        const aimed = count(hold(aim, 0.05, { ads: true, inspect: true }), 'inspect');
+        const run = ready('m4a1'); hold(run, 0.5, { move: { f: 1, s: 0 }, sprint: true });
+        const sprinting = count(hold(run, 0.05, { move: { f: 1, s: 0 }, sprint: true, inspect: true }), 'inspect');
+        const rl = ready('m4a1'); gunOf(rl).mag = 5; hold(rl, 0.2, { reload: true });
+        const reloading = count(hold(rl, 0.05, { inspect: true }), 'inspect');
+        return { out, aimed, sprinting, reloading };
+    })()`);
+    for (const id in r.out) {
+        const o = r.out[id];
+        assert.deepStrictEqual([o.started, o.during, o.still, o.after, o.shot], [1, 'inspect', 'inspect', 'idle', 1], id + ' ' + JSON.stringify(o));
+    }
+    assert.deepStrictEqual([r.aimed, r.sprinting, r.reloading], [0, 0, 0]);
+});
+
+test('a shot, aim, reload, sprint or switch cuts an inspection short: the gun comes back first, then does it', () => {
+    const r = run(`(() => {
+        const I = gameConfig.inspect;
+        // Steps (o on the first, o.hold after) until the first event of type, seconds.
+        const until = (w, o, type, max) => {
+            for (let t = 0, i = 0; t < max; t += DT, i++) {
+                Sim.step(w, input(i === 0 ? o : o.hold || {}), DT);
+                if (w.events.some(e => e.type === type)) return t;
+            }
+            return -1;
+        };
+        const w1 = ready('pistol'); hold(w1, 2, { inspect: true });
+        const semi = until(w1, { firePressed: true }, 'shot', 1);
+        const w2 = ready('m4a1'); hold(w2, 4, { inspect: true });
+        const auto = until(w2, { fire: true, hold: { fire: true } }, 'shot', 1);
+        const w3 = ready('m4a1'); hold(w3, 1, { inspect: true });
+        hold(w3, 0.05, { ads: true });
+        const cutByAim = w3.arsenal.action.phase, adsDuring = w3.arsenal.ads;
+        hold(w3, I.cancel + 0.3, { ads: true });
+        const adsAfter = w3.arsenal.ads;
+        const w4 = ready('akm'); gunOf(w4).mag = 10; hold(w4, 3, { inspect: true });
+        const reload = until(w4, { reload: true }, 'reload', 1);
+        const w5 = ready('akm'); hold(w5, 3, { inspect: true });
+        const holster = until(w5, { slot: slotOf('pistol') }, 'holster', 1);
+        hold(w5, 2);
+        const switched = gunOf(w5).id;
+        const w6 = ready('m4a1'); hold(w6, 1, { inspect: true });
+        hold(w6, 0.05, { move: { f: 1, s: 0 }, sprint: true });
+        const sprint = w6.arsenal.action.phase;
+        return { cancel: I.cancel, semi, auto, cutByAim, adsDuring, adsAfter, reload, holster, switched, sprint };
+    })()`);
+    for (const k of ['semi', 'auto', 'reload', 'holster']) assert.ok(r[k] >= r.cancel - 0.02 && r[k] <= r.cancel + 0.03, `${k} after ${r[k]} s`);
+    assert.strictEqual(r.cutByAim, 'out');
+    assert.strictEqual(r.adsDuring, 0, 'no aiming while the gun comes back');
+    assert.ok(r.adsAfter > 0.5, 'then it aims');
+    assert.strictEqual(r.switched, 'pistol');
+    assert.strictEqual(r.sprint, 'out');
+});
+
+test('fitting parts at the bench ends an inspection', () => {
+    const r = run(`(() => {
+        const w = ready('m4a1'); hold(w, 1, { inspect: true });
+        Sim.equip(w, slotOf('m4a1'), { optic: 'm68' });
+        return w.arsenal.action.type;
+    })()`);
+    assert.strictEqual(r, 'idle');
+});
+
+test('the M700 goes through dummies and thin wood, losing damage; steel, concrete, thick wood and the other guns stop the bullet', () => {
+    const r = run(`(() => {
+        // One bullet of gun \`id\` from o along d, with dummies put at \`at\` ([x, z]).
+        function fire(id, o, d, at) {
+            const w = ready('m700'), dummies = w.targets.filter(t => t.kind === 'dummy' && !t.rail);
+            at.forEach(([x, z], i) => { dummies[i].x = x; dummies[i].z = z; });
+            const hits0 = w.stats.hits;
+            w.shots.push({ origin: o, dir: d, def: gameConfig.weapons[id], ev: {}, group: 999, pellet: 0 });
+            Sim.step(w, input(), DT);
+            const ev = w.events.filter(e => e.type === 'hit' || e.type === 'impact')
+                .map(e => e.type === 'hit' ? ['hit', dummies.indexOf(w.targets[e.target]), e.zone, e.damage, e.through] : [e.mat, !!e.exit]);
+            return { ev, hits: w.stats.hits - hits0 };
+        }
+        const ahead = M.dir(0, 0), right = M.dir(-90, 0);
+        return {
+            // Two dummies one behind the other, 7 and 12 m out.
+            two: fire('m700', { x: 0.5, y: 1.25, z: -3 }, ahead, [[0.5, -10], [0.5, -15]]),
+            twoAkm: fire('akm', { x: 0.5, y: 1.25, z: -3 }, ahead, [[0.5, -10], [0.5, -15]]),
+            // Sideways along the indoor booths: through a 20 cm divider into a dummy (its arm).
+            divider: fire('m700', { x: 23.5, y: 1.25, z: -2 }, right, [[28.5, -2]]),
+            // Lane 1's cover is a metre deep; a lane divider is concrete; lane 4's 50 m plate is steel.
+            cover: fire('m700', { x: -12.8, y: 1.25, z: -3 }, ahead, [[-12.8, -16]]),
+            concrete: fire('m700', { x: -2, y: 1.0, z: -10 }, right, [[1.5, -10]]),
+            steel: fire('m700', { x: 13, y: Targets.PLATE_Y, z: -3 }, ahead, [[13, -56]])
+        };
+    })()`);
+    const P = run(`gameConfig.weapons.m700.pen`);
+    const thru = Math.round(110 * P.target), arm = Math.round(110 * 0.8 * (1 - (1 - P.wood[1]) * 0.2 / P.wood[0]));
+    assert.deepStrictEqual(r.two.ev, [['dummy', false], ['dummy', true], ['dummy', false], ['dummy', true], ['dirt', false],
+        ['hit', 0, 'body', 100, false], ['hit', 1, 'body', thru, true]]);
+    assert.equal(r.two.hits, 1, 'one shot is one hit in the stats');
+    assert.deepStrictEqual(r.twoAkm.ev, [['dummy', false], ['hit', 0, 'body', 35, false]]);
+    assert.deepStrictEqual(r.divider.ev.slice(0, 3), [['wood', false], ['wood', true], ['dummy', false]]);
+    assert.deepStrictEqual(r.divider.ev.filter(e => e[0] === 'hit'), [['hit', 0, 'limb', arm, true]]);
+    assert.deepStrictEqual(r.cover.ev, [['wood', false]]);
+    assert.deepStrictEqual(r.concrete.ev, [['concrete', false]]);
+    assert.deepStrictEqual(r.steel.ev, [['steel', false], ['hit', -1, 'steel', 0, false]]);
+});
+
+test('Q / E lean: the eye eases out to the side and a little lower, and back up straight when let go', () => {
+    const r = run(`(() => {
+        const w = ready(), p = w.player, L = gameConfig.player.lean;
+        p.x = 5; p.z = 2; p.yaw = 0;
+        hold(w, 0.1);
+        const e0 = Player.eye(p, gameConfig.player);
+        hold(w, 0.05, { lean: 1 });
+        const early = p.lean;
+        hold(w, 0.8, { lean: 1 });
+        const right = Player.eye(p, gameConfig.player), full = p.lean;
+        hold(w, 0.8, { lean: -1 });
+        const left = Player.eye(p, gameConfig.player);
+        hold(w, 1.0);
+        const back = Player.eye(p, gameConfig.player);
+        return { L, e0, early, full, right, left, back, lean: p.lean };
+    })()`);
+    assert.ok(r.early > 0.1 && r.early < 0.8, 'eases over: ' + r.early);
+    assert.ok(r.full > 0.99);
+    // Yaw 0 looks along -z: right is +x.
+    assert.ok(Math.abs(r.right.x - (r.e0.x + r.L.side)) < 0.01 && Math.abs(r.right.z - r.e0.z) < 1e-6);
+    assert.ok(Math.abs(r.right.y - (r.e0.y - r.L.down)) < 0.01);
+    assert.ok(Math.abs(r.left.x - (r.e0.x - r.L.side)) < 0.01);
+    assert.strictEqual(r.lean, 0);
+    assert.ok(Math.abs(r.back.x - r.e0.x) < 1e-9 && Math.abs(r.back.y - r.e0.y) < 1e-9);
+});
+
+test('a wall holds a lean back, so the eye stays clear of it; sprinting stands up straight', () => {
+    const r = run(`(() => {
+        const w = ready(), p = w.player, L = gameConfig.player.lean;
+        // The outdoor range's left wall has its face at x = -20; facing -z, left is -x.
+        p.x = -19.6; p.z = -10; p.yaw = 0;
+        hold(w, 0.8, { lean: -1 });
+        const wall = { lean: p.lean, x: Player.eye(p, gameConfig.player).x };
+        // Turned round (facing +z, left is +x), the same lean has room.
+        p.yaw = 180;
+        hold(w, 0.8, { lean: -1 });
+        const room = p.lean;
+        p.x = 5; p.z = 2; p.yaw = 0;
+        hold(w, 0.8, { lean: 1 });
+        hold(w, 0.6, { lean: 1, sprint: true, move: { f: 1, s: 0 } });
+        return { L, wall, room, sprint: p.sprinting, lean: p.lean };
+    })()`);
+    // 0.4 m from the wall: room for (0.4 - clear) / side of a full lean.
+    assert.ok(Math.abs(r.wall.lean + (0.4 - r.L.clear) / r.L.side) < 0.01, 'part way: ' + r.wall.lean);
+    assert.ok(r.wall.x >= -20 + r.L.clear - 1e-6, 'clear of the wall: ' + r.wall.x);
+    assert.ok(r.room < -0.99);
+    assert.ok(r.sprint);
+    assert.ok(Math.abs(r.lean) < 0.01, 'sprinting stands up: ' + r.lean);
+});
+
+test('a shot from a lean starts at the leaned eye', () => {
+    const r = run(`(() => {
+        const w = ready('m700'), p = w.player;
+        // Facing the back wall (face at z = 13, 8 m off); facing +z, right is -x.
+        p.x = -15; p.z = 5; p.yaw = 180; p.pitch = 0;
+        hold(w, 1.0, { ads: true, lean: 1 });
+        const eye = Player.eye(p, gameConfig.player);
+        Sim.step(w, input({ ads: true, lean: 1, firePressed: true, fire: true }), DT);
+        const imp = w.events.find(e => e.type === 'impact');
+        return { eye, x: p.x, imp };
+    })()`);
+    assert.ok(r.imp && r.imp.mat === 'concrete' && Math.abs(r.imp.point.z - 13) < 1e-6, JSON.stringify(r.imp));
+    assert.ok(r.eye.x < r.x - 0.3);
+    assert.ok(Math.abs(r.imp.point.x - r.eye.x) < 0.12, 'from the eye: ' + r.imp.point.x + ' vs ' + r.eye.x);
+});
+
+// ---- soldiers ----
+vm.runInContext(`
+    // A world with no range soldiers, gun \`id\` ready, and soldiers standing
+    // still where asked: [{ side, x, z, yaw, brain }].
+    function withSoldiers(id, list) {
+        const w = Sim.create(gameConfig, 7, undefined, { soldiers: false });
+        const us = list.map(o => Soldiers.create(w, { side: o.side || 'east', spawn: { x: o.x, z: o.z, yaw: o.yaw === undefined ? 180 : o.yaw }, brain: o.brain }));
+        if (id) Sim.step(w, input({ slot: slotOf(id) }), DT);
+        for (let i = 0; i < 240; i++) Sim.step(w, input(), DT);
+        return { w, us };
+    }
+    // Aim down sights (keep() holding the aim), fire once, let the gun settle.
+    function fireOnce(w, keep) {
+        for (let i = 0; i < 0.6 / DT; i++) { keep(); Sim.step(w, input({ ads: true }), DT); }
+        keep();
+        Sim.step(w, input({ ads: true, fire: true, firePressed: true }), DT);
+        const ev = w.events.slice();
+        for (let i = 0; i < 0.3 / DT; i++) Sim.step(w, input({ ads: true }), DT);
+        return ev;
+    }
+`, g);
+
+test('the range soldiers walk their paths and, stopped, turn to the player', () => {
+    const r = run(`(() => {
+        const w = Sim.create(gameConfig, 7);
+        const start = w.soldiers.map(u => ({ x: u.body.x, z: u.body.z }));
+        const best = w.soldiers.map(() => 180), moved = w.soldiers.map(() => 0);
+        for (let i = 0; i < 12 / DT; i++) {
+            Sim.step(w, input(), DT);
+            w.soldiers.forEach((u, k) => {
+                const p = u.body, pl = w.player;
+                const want = Math.atan2(-(pl.x - p.x), -(pl.z - p.z)) / M.RAD;
+                if (u.input.ads) best[k] = Math.min(best[k], Math.abs(((want - p.yaw + 540) % 360) - 180));
+                moved[k] = Math.max(moved[k], Math.hypot(p.x - start[k].x, p.z - start[k].z));
+            });
+        }
+        return { n: w.soldiers.length, sides: w.soldiers.map(u => u.side), guns: w.soldiers.map(u => u.arsenal.slots[0].id), best, moved };
+    })()`);
+    assert.strictEqual(r.n, 4);
+    assert.deepStrictEqual(r.guns, r.sides.map(s => s === 'west' ? 'm4a1' : 'akm'));
+    for (let k = 0; k < r.n; k++) {
+        assert.ok(r.moved[k] > 3, 'walked: ' + r.moved[k]);
+        assert.ok(r.best[k] < 3, 'faced the player: ' + r.best[k]);
+    }
+});
+
+test('a soldier takes hits by zone, falls when its health runs out and stands up again later', () => {
+    const r = run(`(() => {
+        const { w, us } = withSoldiers('m4a1', [{ x: 15, z: -20 }]), u = us[0];
+        const at = { x: u.body.x, z: u.body.z }, hits = [];
+        hits.push(fireOnce(w, aimAt(w, at, 1.45)).find(e => e.type === 'hit'));
+        hits.push(fireOnce(w, aimAt(w, at, 0.6)).find(e => e.type === 'hit'));
+        const left = u.hp;
+        for (let i = 0; i < 5 && u.alive; i++) hits.push(fireOnce(w, aimAt(w, at, 1.67)).find(e => e.type === 'hit'));
+        const dead = { alive: u.alive, kills: w.stats.kills, hits: w.stats.hits };
+        // Down: shots go by.
+        const past = fireOnce(w, aimAt(w, at, 1.45)).find(e => e.type === 'hit');
+        const ev = hold(w, gameConfig.soldiers.respawn, {});
+        return { hits, left, dead, past: !!past, respawn: ev.some(e => e.type === 'respawn' && e.actor === u.id), alive: u.alive, hp: u.hp, x: u.body.x, z: u.body.z, mag: u.arsenal.slots[0].mag };
+    })()`);
+    const def = run(`gameConfig.weapons.m4a1`);
+    assert.deepStrictEqual(r.hits.slice(0, 3).map(h => h && h.zone), ['body', 'limb', 'head']);
+    assert.ok(r.hits.every(h => h && h.kind === 'soldier' && !h.by));
+    assert.strictEqual(r.hits[0].damage, def.damage);
+    assert.strictEqual(r.left, 100 - def.damage - Math.round(def.damage * def.limb));
+    assert.ok(r.hits[r.hits.length - 1].kill && !r.dead.alive);
+    assert.strictEqual(r.dead.kills, 1);
+    assert.strictEqual(r.dead.hits, r.hits.length);
+    assert.ok(!r.past, 'a fallen soldier is not hit');
+    assert.ok(r.respawn && r.alive && r.hp === 100 && r.x === 15 && r.z === -20);
+});
+
+test('crouched, a soldier\'s head is lower: a shot at its standing head height goes over', () => {
+    const r = run(`(() => {
+        const { w, us } = withSoldiers('m4a1', [{ x: 15, z: -20, brain: () => Object.assign(Soldiers.idle(), { crouch: true }) }]), u = us[0];
+        const at = { x: u.body.x, z: u.body.z };
+        const over = fireOnce(w, aimAt(w, at, 1.67)).find(e => e.type === 'hit');
+        const head = fireOnce(w, aimAt(w, at, 1.12)).find(e => e.type === 'hit');
+        return { crouch: u.body.crouch, over: !!over, head: head && head.zone };
+    })()`);
+    assert.strictEqual(r.crouch, 1);
+    assert.ok(!r.over);
+    assert.strictEqual(r.head, 'head');
+});
+
+test('a soldier\'s shots pass itself and hit the soldier in front, counted as its own', () => {
+    const r = run(`(() => {
+        let pull = false;
+        const shooter = () => Object.assign(Soldiers.idle(), { fire: pull, firePressed: pull });
+        const { w, us } = withSoldiers(null, [{ side: 'west', x: 15, z: -20, brain: shooter }, { x: 15, z: -12 }]);
+        pull = true;
+        Sim.step(w, input(), DT);
+        pull = false;
+        const ev = w.events.slice();
+        return { shot: ev.find(e => e.type === 'shot'), hit: ev.find(e => e.type === 'hit'), ids: us.map(u => u.id),
+            own: us[0].stats.hits, player: w.stats.hits, playerShots: w.stats.shots, ownShots: us[0].stats.shots };
+    })()`);
+    assert.ok(r.shot && r.shot.actor === r.ids[0]);
+    assert.ok(r.hit && r.hit.target === r.ids[1] && r.hit.by === r.ids[0], JSON.stringify(r.hit));
+    assert.deepStrictEqual([r.own, r.ownShots, r.player, r.playerShots], [1, 1, 0, 0]);
+});
+
+test('the M700 goes through one soldier into the next, with less damage', () => {
+    const r = run(`(() => {
+        const { w, us } = withSoldiers('m700', [{ x: 15, z: -20 }, { x: 15, z: -24 }]);
+        const ev = fireOnce(w, aimAt(w, { x: 15, z: -20 }, 1.42)).filter(e => e.type === 'hit');
+        return ev.map(e => ({ t: e.target, through: e.through, damage: e.damage, kill: e.kill })).concat([us.map(u => u.id)]);
+    })()`);
+    const ids = r.pop();
+    assert.strictEqual(r.length, 2);
+    assert.deepStrictEqual(r.map(h => h.t), ids);
+    assert.ok(!r[0].through && r[1].through);
+    assert.ok(r[0].kill, 'the M700 kills with one shot to the body');
+    assert.ok(r[1].damage < r[0].damage);
 });

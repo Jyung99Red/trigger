@@ -19,7 +19,12 @@ const gameConfig = {
         // Metres between footsteps.
         stride: 2.0, sprintStride: 2.7,
         // A fall faster than this makes a landing thud.
-        landSpeed: 3
+        landSpeed: 3,
+        // Leaning round a corner (Q / E): at full lean the eye is `side` m
+        // out to the side and `down` m lower and the view rolls `roll`
+        // degrees; most of the way over in `time` s (eased). The head keeps
+        // `clear` m off a wall (less room, less lean). Sprinting stands up.
+        lean: { side: 0.38, down: 0.06, roll: 11, time: 0.22, clear: 0.16 }
     },
 
     // Player defaults; the pause menu changes them per player.
@@ -27,7 +32,7 @@ const gameConfig = {
         sens: 2.5,          // x 0.022 degrees per mouse count (Source scale)
         adsSens: 1.0,       // on top of the zoom-matched ADS sensitivity
         fov: 95,            // horizontal at 16:9
-        adsMode: 'hold', sprintMode: 'hold', crouchMode: 'toggle',
+        adsMode: 'hold', sprintMode: 'hold', crouchMode: 'toggle', leanMode: 'hold',
         volume: 0.8, damageNumbers: true, invertY: false,
         quality: 'medium'   // key of graphics.quality
     },
@@ -67,9 +72,128 @@ const gameConfig = {
             // A spot on the bench's stand, so the gun shown there reads: from
             // in front, above and left as seen from it (offset from the
             // stand, metres).
-            benchKey: { color: 0xfff6ec, intensity: 6, from: [0.7, 0.9, -0.75], angle: 0.5, penumbra: 0.7, distance: 4 } },
+            benchKey: { color: 0xfff6ec, intensity: 6, from: [0.7, 0.9, -0.75], angle: 0.5, penumbra: 0.7, distance: 4 },
+            // What the gun on the bench reflects in place of the sky: a grey
+            // room (5 m out; bright enough that a black gun turned any way
+            // keeps its detail, dark enough that it stays black) with
+            // softboxes, `at` metres from the stand (world axes; the bench's
+            // camera looks along +z from a little above), w x h, colour
+            // times k: one low in front (what the side turned to the camera
+            // reflects), one overhead, a strip behind (glints along the
+            // top) and one each side (edges).
+            benchEnv: { intensity: 1, room: 0x959391, panels: [
+                { at: [0, -1, -4.8], w: 9, h: 4, color: 0xfff6ee, k: 2.5 },
+                { at: [0, 4.8, -0.5], w: 3, h: 1.5, color: 0xffffff, k: 2 },
+                { at: [0, 1.1, 4.8], w: 9, h: 1, color: 0xffffff, k: 5 },
+                { at: [-4.8, 1.5, 1], w: 0.8, h: 4, color: 0xfff2e4, k: 10 },
+                { at: [4.8, 1.5, 1], w: 0.8, h: 4, color: 0xeef3ff, k: 7.5 }] },
+            // The frame's look at the bench, eased in with its camera:
+            // ambient occlusion only at the gun's own scale (radius m; at
+            // the world's it darkens the board round the gun), a lighter
+            // vignette.
+            benchLook: { ao: { radius: 0.06, intensity: 1.5 }, vignette: 0.05 } },
         // Emitters burn above white so they glow.
-        flashHdr: 6, tracerHdr: 5, sparkHdr: 6,
+        tracerHdr: 5, sparkHdr: 6,
+        // Shots and hits (render/rig/muzzle_flash.js, render/fx.js); each
+        // gun's own flash is its `flash` (weapons below).
+        fx: {
+            // Muzzle flash: how long it burns (it always shows for at least
+            // one frame), the flame's brightness above white and its core's
+            // (x the flame's), the colours of the core, the flame and the
+            // flame's tips, its size aiming down sights
+            // (share), the glow round it (glowNoBloom times brighter with
+            // bloom off), its light (on the hands and gun: vm, vmRange m;
+            // on the world, from the muzzle: world, worldRange; for `time` s) and
+            // the burning powder grains it throws (m/s, s, m; stretch: s of
+            // flight drawn as a streak; spread: sideways share).
+            flash: { time: 0.05, hdr: 4, coreHdr: 2, core: 0xfff4d8, color: 0xffa03a, tip: 0xff4c10, adsScale: 0.85, glow: 0.25, glowNoBloom: 2.5,
+                light: { color: 0xffb060, vm: 4, vmRange: 1.6, world: 2.5, worldRange: 8, time: 0.06 },
+                sparks: { speed: [14, 34], life: [0.04, 0.12], size: 0.005, stretch: 0.01, spread: 0.12 } },
+            // Smoke after a shot, out of the muzzle as seen on screen (from
+            // `at` metres in front of the eye), n puffs per unit of the
+            // gun's flash.smoke.
+            smoke: { color: 0xd6d4ce, n: 2, at: 0.85, size: [0.06, 0.6], life: [1.0, 2.2], speed: [0.4, 1.3], rise: 0.3, alpha: 0.26 },
+            // Light on dust and smoke (they have no normals), outdoors and
+            // indoors; their drift outdoors (m/s; none indoors).
+            light: { outdoor: 1.15, indoor: 0.6 }, wind: [0.35, 0.04, 0.15],
+            // A hit grows with distance so far ones stay visible: x (1 + d /
+            // grow), at most max; a shotgun pellet's is smaller, throws half
+            // as much and this share of a bullet's sparks.
+            far: { grow: 60, max: 3 }, pellet: 0.5, pelletSparks: 0.25,
+            // Sparks and hot points are kept at least this many pixels wide
+            // (dimmer as they are widened), so far hits still show.
+            sparkPx: 3,
+            // Bullet holes and scuffs, projected on the surface as drawn;
+            // past max the oldest goes.
+            decals: { max: 400 },
+            // What a hit throws, by what it hits: the box's look, else its
+            // mat (base: start from that one and replace what is given).
+            // Emitters: puff (dust that billows and drifts), spray (fast
+            // streaks of dust), chunk (bits that fall and bounce), splinter
+            // (long thin bits), spark (hot streaks), flash (a hot point
+            // where it struck, a few hundredths of a second). n: how many
+            // (a fraction: that chance of one more); size m ([start, end],
+            // or one size; a spark's is its width); life [min, max] s;
+            // speed [min, max] m/s out of the surface (half straight out,
+            // half back toward the shooter); spread (0 a narrow jet, 1
+            // every way out); up (more speed upward, at most, m/s); alpha;
+            // drag (1/s); g (gravity, m/s2); stretch (s of flight drawn as
+            // a streak). Sparks fly by how the bullet came in, not by
+            // spread: lift [min, max] degrees up off the surface (a
+            // glancing hit's lower: at most its own angle off the surface
+            // plus the min); square on they splash out every way round,
+            // glancing they go on the bullet's way within fan degrees either
+            // side, glance times faster at a graze; color white-hot, cooling
+            // to cool over their life; bounce off the ground. decal: kind
+            // (the atlas in render/fx.js) and size, m (the mark itself is
+            // about half as wide, its halo the rest).
+            impacts: {
+                concrete: {
+                    flash: { n: 1, size: [0.07, 0.04], life: [0.03, 0.05], color: 0xfff2d8, alpha: 0.9 },
+                    puff: { n: 4, color: 0xbcb7ad, size: [0.06, 0.5], life: [0.8, 1.4], speed: [0.8, 2.2], spread: 0.45, up: 0.3, alpha: 0.4, drag: 3.5 },
+                    spray: { n: 7, color: 0xc9c4b9, size: [0.025, 0.06], life: [0.15, 0.3], speed: [4, 10], spread: 0.35, alpha: 0.55, drag: 4, g: 4, stretch: 0.025 },
+                    chunk: { n: 7, color: 0x7d7970, size: 0.016, life: [0.6, 1.1], speed: [2, 5], spread: 0.6, up: 1.5, g: 9.8, drag: 0.4 },
+                    spark: { n: 9, size: 0.018, life: [0.08, 0.26], speed: [5, 15], lift: [8, 50], fan: 40, glance: 0.5, g: 9.8, drag: 2, stretch: 0.02,
+                        color: 0xffd49a, cool: 0xff5a14 },
+                    decal: { kind: 'concrete', size: 0.15 }
+                },
+                paint: { base: 'concrete', puff: { color: 0xe2dfd8 }, spray: { color: 0xebe8e1 }, chunk: { color: 0xdcd9d1 }, decal: { kind: 'paint', size: 0.15 } },
+                ceiling: { base: 'concrete', puff: { color: 0xd8d6d0, n: 5 }, chunk: { color: 0xd0cdc5, size: 0.012 }, spark: { n: 0 }, flash: { n: 0 }, decal: { kind: 'paint', size: 0.12 } },
+                dirt: {
+                    puff: { n: 5, color: 0xb6a284, size: [0.08, 0.75], life: [1.1, 2.0], speed: [0.6, 2], spread: 0.5, up: 1.2, alpha: 0.45, drag: 3 },
+                    spray: { n: 10, color: 0x5e4b36, size: [0.035, 0.07], life: [0.25, 0.5], speed: [4, 9], spread: 0.35, up: 2, alpha: 0.8, drag: 2, g: 9.8, stretch: 0.03 },
+                    chunk: { n: 9, color: 0x4f3e2c, size: 0.02, life: [0.6, 1.1], speed: [2, 5.5], spread: 0.5, up: 2.5, g: 9.8, drag: 0.4 },
+                    // Now and then a stone.
+                    spark: { n: 0.35, size: 0.012, life: [0.04, 0.12], speed: [4, 9], lift: [20, 60], fan: 50, g: 9.8, drag: 2, stretch: 0.018,
+                        color: 0xffd49a, cool: 0xff5a14 },
+                    decal: { kind: 'dirt', size: 0.26 }
+                },
+                wood: {
+                    puff: { n: 3, color: 0xcdb289, size: [0.05, 0.38], life: [0.6, 1.1], speed: [0.6, 1.6], spread: 0.5, up: 0.2, alpha: 0.32, drag: 3.5 },
+                    splinter: { n: 8, color: 0xc89e66, size: 0.035, life: [0.7, 1.2], speed: [2.5, 6], spread: 0.6, up: 1.5, g: 9.8, drag: 0.6 },
+                    chunk: { n: 4, color: 0x8a6a44, size: 0.012, life: [0.5, 0.9], speed: [1.5, 4], spread: 0.6, up: 1, g: 9.8, drag: 0.5 },
+                    decal: { kind: 'wood', size: 0.12 }
+                },
+                steel: {
+                    flash: { n: 1, size: [0.08, 0.05], life: [0.035, 0.055], color: 0xfff6e0, alpha: 1 },
+                    spark: { n: 26, size: 0.016, life: [0.15, 0.5], speed: [6, 16], lift: [2, 22], fan: 22, glance: 0.6, g: 9.8, drag: 1.4, stretch: 0.02,
+                        color: 0xffdca8, cool: 0xff5010 },
+                    puff: { n: 2, color: 0x9c9b98, size: [0.04, 0.3], life: [0.5, 0.9], speed: [0.5, 1.5], spread: 0.6, alpha: 0.25, drag: 3.5 }
+                },
+                start: { base: 'steel' },
+                dummy: {
+                    puff: { n: 3, color: 0xd8c49a, size: [0.04, 0.3], life: [0.5, 0.9], speed: [0.6, 1.5], spread: 0.6, alpha: 0.35, drag: 4 },
+                    chunk: { n: 5, color: 0xb59c6e, size: 0.012, life: [0.4, 0.8], speed: [1.5, 3.5], spread: 0.7, up: 1, g: 9.8, drag: 1.5 }
+                },
+                popup: { base: 'dummy', puff: { color: 0xe2d2ae }, chunk: { color: 0xa88f63 } },
+                // A soldier: a dark mist, drops, threads of cloth; no mark.
+                soldier: {
+                    puff: { n: 4, color: 0x7a241b, size: [0.06, 0.36], life: [0.3, 0.6], speed: [0.5, 1.6], spread: 0.6, alpha: 0.6, drag: 5 },
+                    spray: { n: 6, color: 0x4a130e, size: [0.012, 0.03], life: [0.2, 0.45], speed: [2, 5], spread: 0.5, alpha: 0.85, drag: 2, g: 9.8, stretch: 0.02 },
+                    chunk: { n: 3, color: 0x6b6450, size: 0.008, life: [0.3, 0.6], speed: [1, 3], spread: 0.7, up: 0.5, g: 9.8, drag: 1.5 }
+                }
+            }
+        },
         // scale: render resolution; samples: MSAA; ao: AO samples (0 = off),
         // aoHalf: AO at half resolution; shadow / gunShadow: map sizes (0 = off);
         // pixelRatio: cap on the screen's pixel ratio.
@@ -110,14 +234,27 @@ const gameConfig = {
             hipKick: 1.2, crouchKick: 0.85,
             kickTime: 0.045, recover: 0.35, recoverDelay: 0.1, recoverRate: 10,
             vis: { back: 0.055, rise: 0.085, roll: 0.06, side: 0.008, adsBack: 0.06, cam: 0.75, camRoll: 0.7 },
+            // Muzzle flash (render/rig/muzzle_flash.js), metres: size (the
+            // star seen end on), length and width (the flame along the
+            // bore), petals (points of the star; 0: a ragged ball), jets
+            // [x, y, z, length] (flame out of side ports; gun space, x right,
+            // y up, -z forward), light (share of graphics.fx.flash.light),
+            // sparks (burning powder grains), smoke (x graphics.fx.smoke.n).
+            // A muzzle part's flash replaces what it gives (sizes as in
+            // docs/design.md: a brake 1.35x the stock star, plus its side
+            // jets; a hider half; a suppressor almost none). The slant brake
+            // vents up and a little right.
+            flash: { size: 0.2, length: 0.3, width: 0.1, petals: 0, jets: [[0.3, 0.95, 0, 0.11]], light: 1, sparks: 4, smoke: 1 },
             draw: 0.5, holster: 0.24,
             // Attachments, fitted at the mod bench (see parts on the pistol).
             // An optic sits on a side mount clamped to the receiver's left rail.
             parts: {
                 muzzle: {
                     slant: { name: '斜切制退器' },
-                    supp: { name: '消音器', note: '枪声小，几乎没有枪口焰；枪头重', mul: { kickUp: 0.92, kickSide: 0.95, adsTime: 1.12, speed: 0.98 }, shot: 'akmShotSupp' },
-                    brake: { name: '多孔制退器', note: '压住上跳和左右摆；枪口焰大', mul: { kickUp: 0.85, kickSide: 0.88, adsTime: 1.03 } }
+                    supp: { name: '消音器', note: '枪声小，几乎没有枪口焰；枪头重', mul: { kickUp: 0.92, kickSide: 0.95, adsTime: 1.12, speed: 0.98 }, shot: 'akmShotSupp',
+                        flash: { size: 0.045, length: 0.04, width: 0.025, petals: 0, jets: [], light: 0.12, sparks: 0, smoke: 1.6 } },
+                    brake: { name: '多孔制退器', note: '压住上跳和左右摆；枪口焰大', mul: { kickUp: 0.85, kickSide: 0.88, adsTime: 1.03 },
+                        flash: { size: 0.27, length: 0.2, petals: 0, jets: [[1, 0.05, 0, 0.2], [-1, 0.05, 0, 0.2], [0, 1, 0, 0.08]], light: 1.1, sparks: 4 } }
                 },
                 optic: {
                     iron: { name: '机械瞄具' },
@@ -170,7 +307,7 @@ const gameConfig = {
             shot: 'm4a1Shot',
             mag: 30, chamber: true, speed: 0.96,
             damage: 27, damageFar: 21, falloff: [30, 55], head: 1.5, limb: 0.85,
-            adsTime: 0.22, adsZoom: 1.35, adsMove: 0.62, sprintOut: 0.18,
+            adsTime: 0.2, adsZoom: 1.35, adsMove: 0.62, sprintOut: 0.18,
             hipSpread: 2.4, adsSpread: 0.03, moveSpread: 1.5, jumpSpread: 4,
             bloom: 0.18, bloomMax: 1.5, bloomDecay: 6,
             kickUp: 0.25, upRamp: [1.3, 1.12, 1.05], kickSide: 0.11, kickJitter: 0.035,
@@ -179,20 +316,24 @@ const gameConfig = {
             hipKick: 1.1, crouchKick: 0.85,
             kickTime: 0.035, recover: 0.5, recoverDelay: 0.08, recoverRate: 13,
             vis: { back: 0.038, rise: 0.05, roll: 0.035, side: 0.005, adsBack: 0.042, cam: 0.4, camRoll: 0.35 },
+            // The A2 hider's slots (top and sides) cut the flash into a small star.
+            flash: { size: 0.16, length: 0.2, width: 0.07, petals: 5, jets: [], light: 0.85, sparks: 2, smoke: 0.8 },
             draw: 0.42, holster: 0.2,
             // Attachments, fitted at the mod bench (see parts on the pistol).
-            // Without an optic the folded back-up sights stand up.
+            // Stock: the back-up iron sights, standing; any optic folds them down.
             parts: {
                 muzzle: {
                     a2: { name: 'A2 消焰器' },
-                    supp: { name: '消音器', note: '枪声小，几乎没有枪口焰；枪头重', mul: { kickUp: 0.92, kickSide: 0.95, adsTime: 1.12, speed: 0.98 }, shot: 'm4a1ShotSupp' },
-                    brake: { name: '制退器', note: '压住上跳；枪口焰大', mul: { kickUp: 0.85, kickSide: 0.92, adsTime: 1.03 } }
+                    supp: { name: '消音器', note: '枪声小，几乎没有枪口焰；枪头重', mul: { kickUp: 0.92, kickSide: 0.95, adsTime: 1.12, speed: 0.98 }, shot: 'm4a1ShotSupp',
+                        flash: { size: 0.045, length: 0.04, width: 0.025, petals: 0, jets: [], light: 0.12, sparks: 0, smoke: 1.6 } },
+                    brake: { name: '制退器', note: '压住上跳；枪口焰大', mul: { kickUp: 0.85, kickSide: 0.92, adsTime: 1.03 },
+                        flash: { size: 0.22, length: 0.18, petals: 0, jets: [[1, 0.05, 0, 0.2], [-1, 0.05, 0, 0.2]], light: 1.1, sparks: 3 } }
                 },
                 optic: {
-                    m68: { name: 'M68 红点' },
-                    iron: { name: '机械瞄具', note: '立起备用机械瞄具；开镜快', mul: { adsTime: 0.92 } },
-                    reddot: { name: 'T2 红点', note: '小而轻', mul: { adsTime: 0.96 } },
-                    holo: { name: '全息瞄具', note: '圆圈加中心点', mul: { adsTime: 1.02 } }
+                    iron: { name: '机械瞄具' },
+                    m68: { name: 'M68 红点', note: '筒形红点，装在导轨座上；备用机械瞄具折下', mul: { adsTime: 1.1 } },
+                    reddot: { name: 'T2 红点', note: '小而轻', mul: { adsTime: 1.06 } },
+                    holo: { name: '全息瞄具', note: '圆圈加中心点', mul: { adsTime: 1.12 } }
                 },
                 under: {
                     none: { name: '无' },
@@ -251,13 +392,17 @@ const gameConfig = {
             hipKick: 1.1, crouchKick: 0.85,
             kickTime: 0.035, recover: 0.5, recoverDelay: 0.08, recoverRate: 12,
             vis: { back: 0.03, rise: 0.04, roll: 0.05, side: 0.006, adsBack: 0.035, cam: 0.35, camRoll: 0.5 },
+            // A bare barrel: a round burst.
+            flash: { size: 0.14, length: 0.2, width: 0.065, petals: 0, jets: [], light: 0.8, sparks: 2, smoke: 0.7 },
             draw: 0.4, holster: 0.2,
             // Attachments, fitted at the mod bench (see parts on the pistol).
             parts: {
                 muzzle: {
                     none: { name: '无' },
-                    supp: { name: '消音器', note: '枪声小，几乎没有枪口焰；枪头重', mul: { kickUp: 0.9, kickSide: 0.95, adsTime: 1.12, speed: 0.98 }, shot: 'mp5ShotSupp' },
-                    hider: { name: '消焰器', note: '枪口焰小，水平跳动小一点', mul: { kickSide: 0.9, adsTime: 1.02 } }
+                    supp: { name: '消音器', note: '枪声小，几乎没有枪口焰；枪头重', mul: { kickUp: 0.9, kickSide: 0.95, adsTime: 1.12, speed: 0.98 }, shot: 'mp5ShotSupp',
+                        flash: { size: 0.045, length: 0.04, width: 0.025, petals: 0, jets: [], light: 0.12, sparks: 0, smoke: 1.6 } },
+                    hider: { name: '消焰器', note: '枪口焰小，水平跳动小一点', mul: { kickSide: 0.9, adsTime: 1.02 },
+                        flash: { size: 0.075, length: 0.1, width: 0.04, petals: 3, light: 0.5, sparks: 0 } }
                 },
                 optic: {
                     iron: { name: '机械瞄具' },
@@ -324,6 +469,8 @@ const gameConfig = {
             hipKick: 1.15, crouchKick: 0.85,
             kickTime: 0.05, recover: 0.8, recoverDelay: 0.1, recoverRate: 8,
             vis: { back: 0.1, rise: 0.16, roll: 0.07, side: 0.01, adsBack: 0.1, cam: 1.5, camRoll: 1.0 },
+            // A big ball of fire, burning powder and a lot of smoke.
+            flash: { size: 0.3, length: 0.48, width: 0.16, petals: 0, jets: [], light: 1.3, sparks: 12, smoke: 2.2 },
             // The shot rendered from its recipe in ui/sfx_synth.js (modelled on
             // the M870 reference clip, as are the pump and loading sounds).
             shot: 'm870Shot',
@@ -339,7 +486,8 @@ const gameConfig = {
             parts: {
                 muzzle: {
                     none: { name: '无' },
-                    choke: { name: '收束器', note: '弹丸更集中，远一点也打得到', set: { pelletSpread: [3.3, 2.3] }, mul: { adsTime: 1.02 } }
+                    choke: { name: '收束器', note: '弹丸更集中，远一点也打得到', set: { pelletSpread: [3.3, 2.3] }, mul: { adsTime: 1.02 },
+                        flash: { jets: [[0, 1, 0, 0.07]] } }
                 },
                 optic: {
                     ghost: { name: '觇孔照门' },
@@ -354,7 +502,7 @@ const gameConfig = {
             // Shell by shell: lift, one insert per shell, then lower. Empty, it
             // first opens the action (open), drops a shell into the ejection
             // port (port) and closes the pump on it (close), then loads the tube.
-            reload: { shells: true, start: 0.3, insert: 0.78, end: 0.5, port: 0.9, open: 0.7, close: 0.5,
+            reload: { shells: true, start: 0.3, insert: 0.7, end: 0.5, port: 0.9, open: 0.7, close: 0.5,
                 // Foley per phase, on that phase's clock (insert: each shell),
                 // from the reference clip: two touches of the shell against
                 // the loading port, the push past the shell latch, a tick as
@@ -372,7 +520,7 @@ const gameConfig = {
             tracerEvery: 0
         },
         // M700: bolt-action .308 in an aluminium chassis, a five-round
-        // detachable box magazine and a 5x scope. A tactical reload only
+        // detachable box magazine and a 3x scope (stock; see its parts). A tactical reload only
         // changes the magazine (the round in the chamber stays: 5 + 1); an
         // empty one opens the bolt first (throwing out the last case), keeps
         // it open through the magazine change and closes it at the end.
@@ -381,13 +529,21 @@ const gameConfig = {
             shot: 'm700Shot',
             mag: 5, chamber: true, speed: 0.88,
             damage: 110, damageFar: 100, falloff: [80, 160], head: 2.0, limb: 0.8,
-            adsTime: 0.38, adsZoom: 5, adsMove: 0.45, sprintOut: 0.32,
+            // Penetration (the user's, 2026-12-06): the .308 goes on through
+            // dummies and pop-ups (keeping `target` of its damage) and wood no
+            // thicker than wood[0] metres along its line (keeping 1 down to
+            // wood[1], by the thickness), at most `max` of them; steel,
+            // concrete and earth stop it.
+            pen: { max: 2, target: 0.75, wood: [0.4, 0.5] },
+            adsTime: 0.38, adsZoom: 3, adsMove: 0.45, sprintOut: 0.32,
             hipSpread: 7, adsSpread: 0, moveSpread: 3, jumpSpread: 8,
             bloom: 0, bloomMax: 0, bloomDecay: 5,
             kickUp: 3.2, upRamp: [], kickSide: 0.6, kickJitter: 0.5, pattern: [0.3],
             hipKick: 1.2, crouchKick: 0.85,
             kickTime: 0.06, recover: 0.85, recoverDelay: 0.14, recoverRate: 6,
             vis: { back: 0.12, rise: 0.19, roll: 0.06, side: 0.01, adsBack: 0.1, cam: 1.7, camRoll: 1.0 },
+            // A long tongue of flame out of the bare barrel.
+            flash: { size: 0.26, length: 0.55, width: 0.13, petals: 0, jets: [], light: 1.2, sparks: 6, smoke: 1.8 },
             // Bolt cycle after each shot: no fire until it ends; it may stay scoped.
             cycle: 0.95,
             // Bolt foley on the cycle's clock (back and fwd are where the bolt
@@ -398,6 +554,30 @@ const gameConfig = {
             // Scope sway in degrees, and holding breath (sprint key while scoped).
             scope: true, sway: 0.32, breath: 4, breathRecover: 2.5, gasp: 1.5,
             draw: 0.6, holster: 0.3,
+            // Attachments, fitted at the mod bench (see parts on the pistol).
+            // The can goes on a QD hub where the brake was: it kicks a little
+            // more than the brake (a real can takes the flash too, so there
+            // is no fitting a hider with it). The four-prong hider, threaded
+            // on in place of the brake, only takes the flash down: no
+            // brake, so it kicks like the bare barrel. The 6x's sway is the same in degrees, so it
+            // looks bigger in the scope.
+            parts: {
+                muzzle: {
+                    brake: { name: '三孔制退器' },
+                    supp: { name: '消音器', note: '枪声小一些（还是很响），几乎没有枪口焰；比制退器后坐大一点，枪头重', mul: { kickUp: 1.06, adsTime: 1.1, speed: 0.98 }, shot: 'm700ShotSupp',
+                        flash: { size: 0.05, length: 0.045, width: 0.03, petals: 0, jets: [], light: 0.14, sparks: 0, smoke: 1.8 } },
+                    hider: { name: '四爪消焰器', note: '枪口焰小，枪声不变；不压后坐，比制退器跳得高', mul: { kickUp: 1.15, kickSide: 1.05, adsTime: 1.02 },
+                        flash: { size: 0.09, length: 0.12, width: 0.05, petals: 4, jets: [], light: 0.55, sparks: 0 } }
+                },
+                optic: {
+                    scope3: { name: '3 倍镜' },
+                    scope6: { name: '6 倍镜', note: '大物镜，看得更远；开镜慢一点，放大后晃动也更明显', set: { adsZoom: 6 }, mul: { adsTime: 1.1, speed: 0.99 } }
+                },
+                mag: {
+                    std: { name: '5 发弹匣' },
+                    ext: { name: '10 发弹匣', note: '双排弹匣，更长', set: { mag: 10 }, mul: { adsTime: 1.04, reload: 1.06, speed: 0.98 } }
+                }
+            },
             // Times from the reference clip (an empty reload from 0.2 s after
             // the last shot; the tactical one from the clip the user pointed
             // to): boltOpen opens the bolt, bolt closes it.
@@ -445,6 +625,7 @@ const gameConfig = {
             hipKick: 1.1, crouchKick: 0.85,
             kickTime: 0.035, recover: 0.75, recoverDelay: 0.05, recoverRate: 12,
             vis: { back: 0.05, rise: 0.22, roll: 0.05, side: 0.004, adsBack: 0.045, cam: 0.6, camRoll: 0.5 },
+            flash: { size: 0.12, length: 0.12, width: 0.06, petals: 0, jets: [], light: 0.7, sparks: 1, smoke: 0.5 },
             draw: 0.3, holster: 0.15,
             // Attachments, fitted at the mod bench in the indoor range: by
             // slot, the first of each fitted by default. name / note are
@@ -453,8 +634,10 @@ const gameConfig = {
             parts: {
                 muzzle: {
                     none: { name: '无' },
-                    supp: { name: '消音器', note: '枪声小，几乎没有枪口焰；枪头重', mul: { kickUp: 0.92, adsTime: 1.12, sprintOut: 1.1 }, shot: 'g17ShotSupp' },
-                    comp: { name: '补偿器', note: '压住枪口上跳', mul: { kickUp: 0.8, kickSide: 1.1, adsTime: 1.04 } }
+                    supp: { name: '消音器', note: '枪声小，几乎没有枪口焰；枪头重', mul: { kickUp: 0.92, adsTime: 1.12, sprintOut: 1.1 }, shot: 'g17ShotSupp',
+                        flash: { size: 0.045, length: 0.04, width: 0.025, petals: 0, jets: [], light: 0.12, sparks: 0, smoke: 1.6 } },
+                    comp: { name: '补偿器', note: '压住枪口上跳', mul: { kickUp: 0.8, kickSide: 1.1, adsTime: 1.04 },
+                        flash: { size: 0.14, length: 0.1, jets: [[0, 1, 0, 0.1], [0.15, 1, 0, 0.07]], light: 0.8 } }
                 },
                 optic: {
                     iron: { name: '机械瞄具' },
@@ -523,6 +706,38 @@ const gameConfig = {
     },
     // An empty gun reloads by itself after this long (trigger released or not).
     autoReload: 0.2,
+    // Inspecting the gun (I; one for every gun), from the showcase video at
+    // 1:01:16 (an R93): it comes up muzzle high and left, its right side to
+    // the eye, the left hand under the well (up); after a moment it is taken
+    // away, the muzzle swinging a little further left (away .. far), and
+    // held there; turns across the view out there (turn .. turned), muzzle
+    // left, its left side shown; after a moment is brought back close (back
+    // .. near) and held; comes back from down to the end. marks are
+    // fractions of dur (0.5, 1.3 .. 1.6, 3.15 .. 3.55, 3.8 .. 4.1, 5.33 s).
+    // The raise, turn and return take the clip's time (0.5, 0.4 and 0.47 s);
+    // the holds are shorter than in the clip (7.15 s in all there), to make
+    // it 5.8 s: 0.8 s close and 1.55 s away before the turn, 1.23 s close
+    // after it (the user's, 2026-12-06); the moves away and back take
+    // 0.3 s, also the user's (a slow drift over the whole hold looked wrong). Fire,
+    // aim, reload, sprint or a switch cuts it short: the gun comes back in
+    // `cancel` seconds, then does that.
+    inspect: {
+        dur: 5.8, marks: { up: 0.0862, away: 0.2241, far: 0.2759, turn: 0.5431, turned: 0.6121, back: 0.6552, near: 0.7069, down: 0.919 }, cancel: 0.2,
+        // Onset by onset from the same clip, against its magazine change
+        // (look: the inspection; out: the gun coming back when cut short).
+        foley: {
+            look: [
+                ['start', 0.23, 'rustle', -12],
+                ['up', -0.065, 'slideGrab', -3], ['up', -0.03, 'tick', -10], ['up', 0.005, 'tick', -11],
+                ['up', 0.075, 'rustle', -11], ['up', 0.15, 'tick', -17], ['up', 0.185, 'slideGrab', -7],
+                ['turn', 0.24, 'slideGrab', -5], ['turn', 0.31, 'mp5Grip', -9],
+                ['turned', 0.01, 'tick', -12], ['turned', 0.165, 'tick', -12],
+                ['down', 0.22, 'rustle', -10], ['down', 0.34, 'slideGrab', -2], ['down', 0.38, 'mp5Grip', -8],
+                ['end', -0.045, 'mp5Grip', -6]
+            ],
+            out: [['start', 0, 'rustle', -10], ['end', -0.02, 'mp5Grip', -8]]
+        }
+    },
     // A new spray starts after this long without a shot.
     sprayReset: 0.3,
 
@@ -534,10 +749,50 @@ const gameConfig = {
         drill: { count: 8, countdown: 1.5, gap: 0.25 }
     },
 
+    // Soldiers (core/soldiers.js): the two sides' people, AI now, players
+    // online later. Their bodies move by `player` above.
+    soldiers: {
+        hp: 100,
+        respawn: 6,     // seconds down before standing up again where it started
+        turn: 220,      // how fast a soldier turns its body and aim, degrees a second
+        loadout: { west: ['m4a1', 'pistol'], east: ['akm', 'pistol'] },
+        // Hit zones in the soldier's frame (x right, y up, z ahead; metres
+        // over its feet), standing and fully crouched, eased between by the
+        // crouch; `lean` is how much of the lean's sideways shift a zone
+        // takes. Aiming, the right arm is folded by the shoulder and the
+        // left reaches ahead across the chest under the gun.
+        zones: [
+            { zone: 'head', stand: [[-0.11, 1.53, -0.12], [0.11, 1.82, 0.13]], crouch: [[-0.11, 0.96, -0.04], [0.11, 1.25, 0.21]], lean: 1 },
+            { zone: 'body', stand: [[-0.22, 0.98, -0.16], [0.22, 1.53, 0.19]], crouch: [[-0.22, 0.52, -0.16], [0.22, 1.0, 0.24]], lean: 0.55 },
+            { zone: 'limb', stand: [[0.14, 1.12, -0.08], [0.3, 1.48, 0.28]], crouch: [[0.14, 0.64, -0.04], [0.3, 0.98, 0.32]], lean: 0.8 },
+            { zone: 'limb', stand: [[-0.22, 1.14, 0.1], [0.04, 1.32, 0.55]], crouch: [[-0.22, 0.66, 0.14], [0.04, 0.84, 0.58]], lean: 0.8 },
+            { zone: 'limb', stand: [[-0.2, 0, -0.14], [0.2, 0.98, 0.15]], crouch: [[-0.24, 0, -0.38], [0.24, 0.52, 0.42]], lean: 0 }
+        ],
+        // The range's soldiers walk their path's points in turn and at each
+        // stop a while (hold, seconds), turned to the player, aiming until
+        // `lower` seconds are left; sometimes crouched or reloading.
+        patrol: { reach: 0.35, hold: [2.5, 5], lower: 0.7, crouch: 0.35, reload: 0.25, pace: 0.45 },
+        range: [
+            { side: 'west', path: [[12, -14], [18, -16]] },
+            { side: 'east', path: [[17.5, -22], [12, -24.5]] },
+            { side: 'west', path: [[12.5, -33], [17.5, -35.5]] },
+            { side: 'east', path: [[17, -42], [12.5, -45]] }
+        ],
+        // Drawn: the detail they are built at per quality preset (1 full,
+        // 2 half), and the body animation (render/rig/body_anim.js, over
+        // its DEFAULTS).
+        res: { low: 3, medium: 2, high: 1.5 },
+        anim: {}
+    },
+
     // The range. Boxes stand on the ground: x and z are spans, h the height
     // (y0 lifts one off the ground). mat picks the impact effect and sound.
     range: {
         spawn: { x: 0, z: 3, yaw: 0 },
+        // Patches of ground with their own surface, drawn just above it
+        // (mat: what a bullet hits there; elsewhere the ground is dirt):
+        // the concrete pad under the firing line.
+        ground: [{ x: [-20, 20], z: [-3.3, 13], mat: 'concrete', look: 'pad' }],
         // The walls keep the player in; bounds only stop a runaway.
         bounds: { x: [-20, 41], z: [-175, 14] },
         boxes: [

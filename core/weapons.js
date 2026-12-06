@@ -4,7 +4,8 @@
 //
 // Actions, one at a time: idle, draw, holster, reload (a magazine change,
 // timed by marks: boltOpen, magOut, magIn, bolt), shells (one at a time),
-// cycle (bolt action or pump between shots).
+// cycle (bolt action or pump between shots), inspect (a look over the gun,
+// phase look; cut short, phase out brings it back first).
 // Progress lives in `arsenal.action` so the view can pose the gun from it.
 //
 // Attachments: a gun's `parts` (game_config.js) lists the choices per slot,
@@ -55,6 +56,8 @@ const Weapons = (() => {
             if (!a) continue;
             if (a.set) Object.assign(def, a.set);
             if (a.shot) def.shot = a.shot;
+            // A muzzle part's flash look replaces what it gives of the gun's.
+            if (a.flash) def.flash = { ...def.flash, ...a.flash };
         }
         for (const slot in base.parts) {
             const a = base.parts[slot][parts[slot]];
@@ -75,7 +78,7 @@ const Weapons = (() => {
         w.def = resolve(world.cfg.weapons[w.id], w.parts);
         if (idx === A.cur) {
             cancelReload(world);
-            if (A.action.type === 'cycle') A.action = { type: 'idle' };
+            if (A.action.type === 'cycle' || A.action.type === 'inspect') A.action = { type: 'idle' };
         }
         w.mag = fullMag(w.def);
         world.events.push({ type: 'equip', weapon: w.id, slot: idx, parts: { ...w.parts } });
@@ -98,11 +101,14 @@ const Weapons = (() => {
         return s;
     }
 
-    function damageAt(def, dist, zone) {
+    // Damage at `dist` metres: full to falloff[0], down in a straight line to
+    // damageFar at falloff[1], then flat; times the zone's multiplier and
+    // `keep` (what is left after going through something).
+    function damageAt(def, dist, zone, keep = 1) {
         const f = def.falloff, base = dist <= f[0] ? def.damage : dist >= f[1] ? def.damageFar
             : M.lerp(def.damage, def.damageFar, (dist - f[0]) / (f[1] - f[0]));
         const mult = zone === 'head' ? def.head : zone === 'limb' ? def.limb : 1;
-        return Math.round(base * mult);
+        return Math.round(base * mult * keep);
     }
 
     function cancelReload(world) {
@@ -169,6 +175,23 @@ const Weapons = (() => {
         act.phase = pump ? 'pump' : 'end'; act.dur = pump ? R.pump : R.end; act.t = 0; act.back = act.fwd = false;
     }
 
+    // Inspecting: the look over the gun (cfg.inspect), from idle at the hip.
+    function startInspect(world) {
+        const A = world.arsenal, I = world.cfg.inspect;
+        A.action = { type: 'inspect', phase: 'look', t: 0, dur: I.dur, marks: I.marks };
+        world.events.push({ type: 'inspect', weapon: current(world).id });
+    }
+    // Cut short: the gun comes back (phase out, from where the look was),
+    // then does `then` ({ reload: true } or { slot }), if anything.
+    function cutInspect(world, then) {
+        const A = world.arsenal, act = A.action;
+        if (act.type !== 'inspect') return;
+        if (act.phase === 'look') {
+            A.action = { type: 'inspect', phase: 'out', t: 0, dur: world.cfg.inspect.cancel, from: { t: act.t, dur: act.dur, marks: act.marks }, then };
+            world.events.push({ type: 'inspectCut', weapon: current(world).id });
+        } else if (then) act.then = then;
+    }
+
     // Ask for slot `idx`. A draw in progress is undone from where it is, so
     // quick double switches never pop the gun.
     function requestSwitch(world, idx) {
@@ -183,6 +206,8 @@ const Weapons = (() => {
             return;
         }
         if (idx === A.cur) return;
+        // Mid-inspection the gun comes back first, then goes.
+        if (act.type === 'inspect') { cutInspect(world, { slot: idx }); return; }
         cancelReload(world);
         const def = current(world).def;
         const start = act.type === 'draw' ? def.holster * (1 - act.t / act.dur) : 0;
@@ -236,13 +261,27 @@ const Weapons = (() => {
                 }
             } else if (act.type === 'draw') {
                 if (act.t >= act.dur) A.action = { type: 'idle' };
+            } else if (act.type === 'inspect') {
+                if (act.t >= act.dur) {
+                    // Back at the hip: then what cut it short, if it still applies.
+                    A.action = { type: 'idle' };
+                    const then = act.then;
+                    if (then && then.slot !== undefined) requestSwitch(world, then.slot);
+                    else if (then && then.reload && w.mag < fullMag(def)) startReload(world);
+                }
             }
         }
         act = A.action;
         const w = current(world), def = w.def;
 
+        // Fire, aim, reload or sprint cut an inspection short.
+        if (act.type === 'inspect' && (input.fire || input.firePressed || input.ads || input.reload || p.sprinting)) {
+            cutInspect(world, input.reload ? { reload: true } : null);
+            act = A.action;
+        }
+
         // Aim down sights.
-        const blocked = p.sprinting || act.type === 'holster' || act.type === 'draw' || act.type === 'reload' || act.type === 'shells';
+        const blocked = p.sprinting || act.type === 'holster' || act.type === 'draw' || act.type === 'reload' || act.type === 'shells' || act.type === 'inspect';
         const want = !!input.ads && !blocked;
         if (want !== A.adsWant) { A.adsWant = want; ev.push({ type: want ? 'adsIn' : 'adsOut' }); }
         A.ads = M.approach(A.ads, want ? 1 : 0, dt / def.adsTime);
@@ -256,6 +295,8 @@ const Weapons = (() => {
             A.emptyT += dt;
             if (A.emptyT >= cfg.autoReload) startReload(world);
         } else A.emptyT = 0;
+        // Inspecting: only from idle at the hip.
+        if (input.inspect && A.action.type === 'idle' && !p.sprinting && !input.ads && !A.adsWant && !input.fire && !input.firePressed) startInspect(world);
         act = A.action;
 
         // A shot during a tactical reload, before the old magazine is out, cancels it.
@@ -265,6 +306,8 @@ const Weapons = (() => {
         A.cooldown -= dt;
         A.semiQueue = Math.max(0, A.semiQueue - dt);
         if (input.firePressed && def.mode !== 'auto') A.semiQueue = 0.12;
+        // A shot that cut an inspection short goes off once the gun is back.
+        if (input.firePressed && act.type === 'inspect') A.semiQueue = Math.max(A.semiQueue, act.dur - act.t + 0.05);
         // Loading shells with one in the tube: a shot stops the loading and
         // goes off as soon as the gun comes back up.
         // (While the pump closes on a round dropped into the port, the
@@ -328,7 +371,7 @@ const Weapons = (() => {
                 const a2 = rnd() * Math.PI * 2, r2 = cone * Math.sqrt(rnd());
                 py += Math.cos(a2) * r2; pp += Math.sin(a2) * r2;
             }
-            world.shots.push({ origin, dir: M.dir(py, pp), def, ev, group, pellet: k });
+            world.shots.push({ origin, dir: M.dir(py, pp), def, ev, group, pellet: k, by: world.actor || null });
         }
 
         // Recoil to the aim, applied over kickTime.
@@ -400,5 +443,5 @@ const Weapons = (() => {
         sw.y += (ty - sw.y) * k; sw.p += (tp - sw.p) * k;
     }
 
-    return { create, step, current, adsEase, spread, damageAt, fullMag, marksOf, resolve, normParts, equip, defOf };
+    return { create, step, current, adsEase, spread, damageAt, fullMag, marksOf, resolve, normParts, equip, defOf, cutInspect };
 })();

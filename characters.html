@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>扳机 TRIGGER · 人物模型</title>
+    <link rel="icon" href="data:,">
+    <style>
+        html, body { margin: 0; height: 100%; background: #0b0d10; color: #d8dde3; font: 13px/1.5 "Microsoft YaHei", "PingFang SC", sans-serif; overflow: hidden; }
+        canvas { display: block; width: 100%; height: 100%; }
+        #panel { position: fixed; left: 12px; top: 12px; width: 260px; max-height: calc(100% - 24px); overflow: auto; padding: 12px 14px; box-sizing: border-box;
+            background: rgba(14, 17, 21, 0.86); border: 1px solid #2a3038; border-radius: 6px; }
+        #panel h1 { margin: 0 0 2px; font-size: 16px; }
+        #panel h1 small { color: #7d8792; font-weight: normal; margin-left: 6px; }
+        #panel h2 { margin: 12px 0 6px; font-size: 12px; color: #8f9aa6; font-weight: normal; letter-spacing: 1px; }
+        .row { display: flex; flex-wrap: wrap; gap: 4px; }
+        button { flex: 1 1 auto; padding: 4px 8px; background: #1d232a; color: #d8dde3; border: 1px solid #333c46; border-radius: 4px; cursor: pointer; font: inherit; }
+        button:hover { background: #26303a; }
+        button.on { background: #3a5168; border-color: #5b7d9e; }
+        label.s { display: grid; grid-template-columns: 70px 1fr 34px; align-items: center; gap: 6px; margin: 3px 0; }
+        label.s span:last-child { text-align: right; color: #8f9aa6; }
+        input[type=range] { width: 100%; }
+        label.c { display: block; margin: 3px 0; cursor: pointer; }
+        #stats { margin-top: 10px; color: #7d8792; font-size: 12px; white-space: pre-line; }
+        #busy { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 14px 22px; background: rgba(14, 17, 21, 0.9); border: 1px solid #2a3038; border-radius: 6px; }
+        #legend { position: fixed; right: 12px; bottom: 12px; color: #8f9aa6; font-size: 12px; background: rgba(14, 17, 21, 0.7); padding: 6px 10px; border-radius: 4px; }
+        #legend i { display: inline-block; width: 10px; height: 10px; margin: 0 4px 0 10px; vertical-align: -1px; }
+    </style>
+</head>
+
+<body>
+    <canvas id="view"></canvas>
+    <div id="panel">
+        <h1>人物模型 <small>两个阵营</small></h1>
+        <h2>显示</h2>
+        <div class="row" id="who">
+            <button data-who="both" class="on">两个</button><button data-who="west">西方特种部队</button><button data-who="east">俄式部队</button>
+        </div>
+        <h2>姿势</h2>
+        <div class="row" id="poses"></div>
+        <label class="c"><input type="checkbox" id="anim"> 动起来（原地走 + 手开合）</label>
+        <h2>手（左右一起）</h2>
+        <div class="row" id="hands"></div>
+        <label class="s"><span>四指弯曲</span><input type="range" id="curl" min="0" max="1" step="0.01" value="0"><span></span></label>
+        <label class="s"><span>拇指弯曲</span><input type="range" id="thumb" min="0" max="1" step="0.01" value="0"><span></span></label>
+        <label class="s"><span>拇指内收</span><input type="range" id="thumbIn" min="0" max="1" step="0.01" value="0"><span></span></label>
+        <label class="s"><span>手指张开</span><input type="range" id="spread" min="0" max="1" step="0.01" value="0"><span></span></label>
+        <h2>查看</h2>
+        <div class="row" id="views"></div>
+        <label class="c"><input type="checkbox" id="parts"> 手的三个部件分色</label>
+        <label class="c"><input type="checkbox" id="bones"> 显示骨骼</label>
+        <label class="c"><input type="checkbox" id="wire"> 线框</label>
+        <div id="stats"></div>
+    </div>
+    <div id="legend" hidden>手掌<i style="background:#d9a441"></i>四指<i style="background:#4fa3d9"></i>拇指<i style="background:#d95f4f"></i></div>
+    <div id="busy">正在加载…</div>
+    <script type="module">
+        const scripts = ['game_config.js', 'render/rig/procgen.js', 'render/rig/sky.js', 'render/rig/post.js', 'render/rig/sdf.js', 'render/rig/humanoid.js',
+            'render/materials.js', 'render/characters.js', 'ui/char_viewer.js'];
+        const busy = document.getElementById('busy');
+        try {
+            window.THREE = await import('./vendor/three/three.module.min.js');
+            const v = Date.now();
+            for (const src of scripts) await new Promise((resolve, reject) => {
+                const s = document.createElement('script');
+                s.src = `${src}?v=${v}`; s.onload = resolve; s.onerror = () => reject(new Error(src + '（连不上本地服务）'));
+                document.body.appendChild(s);
+            });
+            await CharViewer.start();
+        } catch (e) { console.error(e); busy.textContent = '加载失败：' + e.message; busy.style.color = '#ff8080'; }
+    </script>
+</body>
+
+</html>

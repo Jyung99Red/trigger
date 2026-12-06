@@ -1,6 +1,6 @@
 // A first-person camera: look angles (degrees, yaw 0 looks along -z, yaw > 0
-// turned left, pitch > 0 up), field of view, head bob, and the punch and
-// landing dip from a WeaponAnim pose. The punch is only seen: where bullets
+// turned left, pitch > 0 up), a roll (a lean), field of view, head bob, and
+// the punch and landing dip from a WeaponAnim pose. The punch is only seen: where bullets
 // go is the game's business.
 //
 // Reusable: needs a three.js PerspectiveCamera and numbers.
@@ -14,7 +14,8 @@ const FpsCamera = (() => {
         camera.rotation.order = 'YXZ';
         camera.near = o.near;
         return {
-            // st: { x, eyeY, z, yaw, pitch, fov (vertical degrees), stepRate, grounded, sprint, ads, pose }
+            // st: { x, eyeY, z, yaw, pitch, roll (degrees, > 0 tips the view's top left), fov (vertical degrees),
+            //   stepRate, grounded, sprint, ads, pose }
             update(dt, st) {
                 if (Math.abs(camera.fov - st.fov) > 1e-3) { camera.fov = st.fov; camera.updateProjectionMatrix(); }
                 const moving = st.grounded ? Math.min(1.4, (st.stepRate || 0) / 2.4) : 0;
@@ -26,7 +27,7 @@ const FpsCamera = (() => {
                 const yaw = st.yaw * D + (pose ? pose.camYaw : 0), pitch = st.pitch * D + (pose ? pose.camPitch : 0);
                 const rx = Math.cos(yaw), rz = -Math.sin(yaw);
                 camera.position.set(st.x + rx * bobX, st.eyeY + bobY + (pose ? pose.camY : 0), st.z + rz * bobX);
-                camera.rotation.set(pitch, yaw, (pose ? pose.camRoll : 0) + Math.sin(phase) * o.sprintRoll * k * (st.sprint ? 1 : 0.3));
+                camera.rotation.set(pitch, yaw, (st.roll || 0) * D + (pose ? pose.camRoll : 0) + Math.sin(phase) * o.sprintRoll * k * (st.sprint ? 1 : 0.3));
             }
         };
     }

@@ -166,3 +166,34 @@ test('M700: empty opens the bolt on boltOpen, keeps it open through the magazine
         assert.equal(at(r.right), 'gripR', `tac: right hand on the grip at ${t.toFixed(2)} s`);
     }
 });
+
+test('an inspection starts and ends at rest, shows the right side then the left, and a cut eases back from where it was', () => {
+    const I = cfg.inspect, dur = I.dur, mk = I.marks;
+    const size = o => Math.max(...['x', 'y', 'z', 'pitch', 'yaw', 'roll'].map(k => Math.abs(o[k])));
+    for (const id of cfg.loadout) {
+        const s = styleOf(id), pose = (t, back) => WA.inspectPose(t, dur, mk, s, back);
+        assert.ok(size(pose(0).off) < 1e-9 && size(pose(dur).off) < 1e-9, `${id}: at rest at both ends`);
+        assert.equal(at(pose(0).left), 'gripL', `${id}: left hand on the forend at the start`);
+        assert.equal(at(pose(dur).left), 'gripL', `${id}: and at the end`);
+        const a = pose((mk.up + mk.turn) / 2 * dur), b = pose((mk.turned + mk.down) / 2 * dur);
+        // First pose: muzzle up and left, rolled over to the left (right side out).
+        assert.ok(a.off.pitch > 0.5 && a.off.yaw > 0.1 && a.off.roll > 1, `${id}: first pose ${JSON.stringify(a.off)}`);
+        // Second: across the view, muzzle left, near level, upright.
+        assert.ok(b.off.yaw > 1.1 && Math.abs(b.off.pitch) < 0.3 && Math.abs(b.off.roll) < 0.4, `${id}: second pose ${JSON.stringify(b.off)}`);
+        const H = s.inspectHand || WA.DEFAULTS.inspectHand;
+        assert.equal(at(a.left), H[0], `${id}: first hold`);
+        assert.equal(at(b.left), H[H.length - 1], `${id}: last hold`);
+        // Smooth: no jump between frames (the turn rolls the gun over at up to ~9 rad/s).
+        for (let t = 0; t < dur; t += 1 / 120) {
+            const p0 = pose(t).off, p1 = pose(t + 1 / 120).off;
+            for (const k in p0) assert.ok(Math.abs(p1[k] - p0[k]) < 0.1, `${id}: ${k} jumps at ${t.toFixed(3)} s`);
+        }
+        // Cut short anywhere: starts where the look was, ends at rest with the hand on the forend.
+        for (const t of [0.3, 1.5, 2.5, 4, 5.3]) {
+            assert.deepStrictEqual(pose(t, 0).off, pose(t).off, `${id}: cut at ${t} starts in place`);
+            const end = pose(t, 1);
+            assert.ok(size(end.off) < 1e-9, `${id}: cut at ${t} ends at rest`);
+            assert.equal(at(end.left), 'gripL', `${id}: cut at ${t}: hand back on the forend`);
+        }
+    }
+});

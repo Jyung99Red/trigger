@@ -6,10 +6,11 @@
 //
 // Each attachment is a named group ('muzzleDevice', 'optic') built with the
 // guns' kit, and moves the anchors it changes: a muzzle device the muzzle
-// (where the flash and tracers start) and the flash's size; an optic the
-// sight (the eye lines up behind it when aiming, as far back as before, so
-// the gun sits lower on screen under a taller sight). What it needs to know
-// of the gun is in the gun's userData.fit.
+// (where the flash and tracers start; the flash's look is the part's
+// `flash` in game_config.js); an optic the sight (the eye lines up behind it
+// when aiming, as far back as before, so the gun sits lower on screen under
+// a taller sight). What it needs to know of the gun is in the gun's
+// userData.fit.
 const Attachments = (() => {
     const { kit, reflex, circle } = Guns.tools;
     const v = new THREE.Vector3();
@@ -21,12 +22,9 @@ const Attachments = (() => {
         grp.name = groupName; grp.position.copy(a.position); a.parent.add(grp);
         return grp;
     }
-    // The muzzle moves to the device's front end, `len` ahead of its back;
-    // the flash scales by `flash`, and its light with it (never above 1).
-    function muzzleTo(g, grp, len, flash) {
+    // The muzzle moves to the device's front end, `len` ahead of its back.
+    function muzzleTo(g, grp, len) {
         g.getObjectByName('muzzle').position.z = grp.position.z - len;
-        g.userData.flash *= flash;
-        g.userData.flashLight = Math.min(1, flash);
     }
 
     // ---- muzzle devices ----
@@ -38,18 +36,18 @@ const Attachments = (() => {
         const m = onAnchor(g, 'mountMuzzle', 'muzzleDevice'), K = kit(m);
         const lugs = !!fit.lugs, R = fit.R || (lugs ? 0.0205 : 0.017), back = fit.back || (lugs ? 0.04 : 0.014), L = fit.L || (lugs ? 0.235 : 0.178);
         if (lugs) {
-            K.lathe('nitride', [[0.0089, 0], [0.0122, 0], [0.0128, -0.0015], [0.0128, -back], [0.0089, -back]], { seg: 28 });
+            K.lathe('nitride', [[0.0089, 0], [0.0122, 0], [0.0128, -0.0015], [0.0128, -back], [0.0089, -back]].reverse(), { seg: 28 });
             K.box('nitride', 0.006, 0.006, 0.022, 0, 0.0135, -0.018, { r: 0.001 });
         } else if (fit.qd) {
             const h = fit.dev || fit.r + 0.003;
-            K.lathe('nitride', [[fit.r * 0.6, 0], [h - 0.001, 0], [h, -0.001], [h, -back], [fit.r * 0.6, -back]], { seg: 28 });
+            K.lathe('nitride', [[fit.r * 0.6, 0], [h - 0.001, 0], [h, -0.001], [h, -back], [fit.r * 0.6, -back]].reverse(), { seg: 28 });
             K.knurl('nitride', R - 0.0012, 0.009, { z: -back + 0.0045, n: 30, depth: 0.06 });
-        } else K.lathe('nitride', [[0.0062, 0], [0.0098, 0], [0.0104, -0.001], [0.0104, -back], [0.0062, -back]], { seg: 28 });
+        } else K.lathe('nitride', [[0.0062, 0], [0.0098, 0], [0.0104, -0.001], [0.0104, -back], [0.0062, -back]].reverse(), { seg: 28 });
         K.lathe('anodBlack', [[0.0048, -L + 0.012], [0.0048, -L], [R - 0.0025, -L], [R, -L + 0.0025], [R, -back - 0.004], [R - 0.004, -back], [0.008, -back]], { seg: 36 });
         for (const z of [-back - 0.014, -back - 0.024]) K.lathe('anodBlack', [[R, z - 0.004], [R + 0.0007, z - 0.0035], [R + 0.0007, z - 0.0005], [R, z]], { seg: 36 });
         K.lathe('nitride', [[R + 0.0002, -L + 0.016], [R + 0.0004, -L + 0.0158], [R + 0.0004, -L + 0.0132], [R + 0.0002, -L + 0.013]], { seg: 36 });
         K.done();
-        muzzleTo(g, m, L, 0.22);
+        muzzleTo(g, m, L);
     }
     // Compensator (pistol): a block as wide and deep as the slide's nose,
     // threaded on, two ports cut in its top.
@@ -59,19 +57,19 @@ const Attachments = (() => {
             { z: -L / 2, bevel: 0.0012, holes: [circle(0, 0, 0.0052, 20)] });
         for (const z of [-0.009, -0.02]) K.box('black', 0.0105, 0.0012, 0.0055, 0, 0.0127, z, { r: 0.0003 });
         K.done();
-        muzzleTo(g, m, L, 1.15);
+        muzzleTo(g, m, L);
     }
     // Muzzle brake (rifles): a block with flat sides on a jam nut, three
     // ports through each side, two vents on top, the bore at its face.
     function brake(g, fit) {
         const m = onAnchor(g, 'mountMuzzle', 'muzzleDevice'), K = kit(m), L = 0.058, N = 0.007, h = fit.dev || fit.r + 0.003, c = h * 0.42;
-        K.lathe('nitride', [[fit.r * 0.6, 0], [h - 0.0015, 0], [h - 0.0012, -N], [fit.r * 0.6, -N]], { seg: 24 });
+        K.lathe('nitride', [[fit.r * 0.6, 0], [h - 0.0015, 0], [h - 0.0012, -N], [fit.r * 0.6, -N]].reverse(), { seg: 24 });
         K.front('nitride', [[-h, -h + c], [-h + c, -h], [h - c, -h], [h, -h + c], [h, h - c], [h - c, h], [-h + c, h], [-h, h - c]], L - N,
             { z: -(L + N) / 2, bevel: 0.0012, holes: [circle(0, 0, fit.r * 0.55, 18)] });
         for (const sx of [-1, 1]) for (let k = 0; k < 3; k++) K.box('black', 0.0006, (h - c) * 1.6, 0.0075, sx * (h - 0.0002), 0, -N - 0.012 - k * 0.0125, { r: 0.0002 });
         for (const z of [-N - 0.012, -N - 0.0245]) K.cyl('black', 0.0021, 0, 0.0006, { dir: [0, 1, 0], y: h - 0.0004, z, seg: 12 });
         K.done();
-        muzzleTo(g, m, L, 1.35);
+        muzzleTo(g, m, L);
     }
     // Choke (shotgun): an extended tube out of the muzzle, knurled where it
     // leaves the barrel, two ports on top.
@@ -81,12 +79,16 @@ const Attachments = (() => {
         K.knurl('nitride', r + 0.0004, 0.009, { z: -0.0055, n: 36, depth: 0.05 });
         for (const z of [-0.017, -0.025]) K.box('black', 0.0026, 0.0006, 0.0055, 0, r - 0.0002, z, { r: 0.0002 });
         K.done();
-        muzzleTo(g, m, L, 0.95);
+        muzzleTo(g, m, L);
     }
-    // Flash hider (MP5): a clamp over the lugs and three prongs.
-    function hider(g) {
+    // Flash hider: on the MP5 a clamp over the lugs and three prongs; on a
+    // threaded rifle barrel (the M700: fit.dev, its size) a jam nut, a body
+    // with a ring cut round it, then four prongs, the slots between them
+    // open at the front and the bore wide inside.
+    function hider(g, fit) {
+        if (!fit.lugs) return prongs(g, fit);
         const m = onAnchor(g, 'mountMuzzle', 'muzzleDevice'), K = kit(m), L = 0.078;
-        K.lathe('nitride', [[0.0089, 0], [0.0122, 0], [0.0128, -0.0015], [0.0128, -0.036], [0.0112, -0.04], [0.0089, -0.04]], { seg: 28 });
+        K.lathe('nitride', [[0.0089, 0], [0.0122, 0], [0.0128, -0.0015], [0.0128, -0.036], [0.0112, -0.04], [0.0089, -0.04]].reverse(), { seg: 28 });
         K.box('nitride', 0.006, 0.006, 0.02, 0, 0.0135, -0.017, { r: 0.001 });
         K.lathe('nitride', [[0.0062, -L], [0.0108, -L], [0.0112, -L + 0.002], [0.0112, -0.04], [0.0062, -0.04]], { seg: 30 });
         for (let i = 0; i < 3; i++) {
@@ -94,7 +96,20 @@ const Attachments = (() => {
             K.box('black', 0.0034, 0.0016, 0.03, Math.cos(a) * 0.0105, Math.sin(a) * 0.0105, -L + 0.0148, { rz: a - Math.PI / 2, r: 0.0003 });
         }
         K.done();
-        muzzleTo(g, m, L, 0.5);
+        muzzleTo(g, m, L);
+    }
+    function prongs(g, fit) {
+        const m = onAnchor(g, 'mountMuzzle', 'muzzleDevice'), K = kit(m), N = 0.007, L = 0.064, P = 0.036;
+        const h = fit.dev || fit.r + 0.003, ri = h * 0.7, rb = fit.r * 0.6;
+        K.lathe('nitride', [[rb, -N], [h - 0.0012, -N], [h - 0.0015, 0], [rb, 0]], { seg: 24 });
+        K.lathe('nitride', [[ri, -L + P], [ri, -L], [h - 0.0009, -L], [h - 0.0002, -L + 0.0009], [h - 0.0002, -L + P + 0.002],
+            [h - 0.0012, -L + P + 0.003], [h - 0.0012, -L + P + 0.006], [h, -L + P + 0.007], [h, -N - 0.0015], [h - 0.0012, -N], [rb, -N]], { seg: 32 });
+        for (let i = 0; i < 4; i++) {
+            const a = Math.PI / 4 + i * Math.PI / 2, d = h - ri + 0.0004, c = ri - 0.0002 + d / 2;
+            K.box('black', 0.0032, d, P - 0.004, Math.cos(a) * c, Math.sin(a) * c, -L + (P - 0.004) / 2 - 0.0001, { rz: a - Math.PI / 2, r: 0.0003 });
+        }
+        K.done();
+        muzzleTo(g, m, L);
     }
 
     // ---- optics ----

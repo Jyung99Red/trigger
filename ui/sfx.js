@@ -49,6 +49,7 @@ const Sfx = (() => {
         noiseBuf = ctx.createBuffer(1, sr * 2, sr);
         const nd = noiseBuf.getChannelData(0);
         for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+        startWorker();
         if (wanted.length) setTimeout(drain, 0);
     }
     function setVolume(v) { volume = v; if (master) master.gain.value = v; }
@@ -83,25 +84,48 @@ const Sfx = (() => {
 
     // Sounds rendered from recipes (ui/sfx_synth.js) into buffers, a few
     // takes of each so repeats differ. preload() names them; they render
-    // after unlock, one take per task so the page never stalls for long.
+    // after unlock in a worker (ui/sfx_worker.js: a print takes a fifth of a
+    // second), or where there is none one take per task, so the page never
+    // stalls for long; a sound played before any take is ready renders here.
     // They carry their own outdoor room (echoes and reverb), kept apart from
     // the sound itself so that it can give way to the indoor one.
-    const takes = {}, wanted = [];
-    let syn = { level: 1, takes: 3, pitch: 0, room: null };
+    const takes = {}, wanted = [], asked = {};
+    let syn = { level: 1, takes: 3, pitch: 0, room: null }, worker = null;
     function buffer(x) {
         const b = ctx.createBuffer(1, x.length, ctx.sampleRate);
         b.copyToChannel(x, 0);
         return b;
     }
+    function addTake(name, p) {
+        (takes[name] || (takes[name] = [])).push({ dry: buffer(p.dry), tail: p.tail && buffer(p.tail) });
+        return takes[name];
+    }
     function renderTake(name) {
-        const list = takes[name] || (takes[name] = []);
-        const p = SfxSynth.render(name, ctx.sampleRate, list.length + 1, true);
-        list.push({ dry: buffer(p.dry), tail: p.tail && buffer(p.tail) });
-        return list;
+        asked[name] = (asked[name] || 0) + 1;
+        return addTake(name, SfxSynth.render(name, ctx.sampleRate, asked[name], true));
+    }
+    function startWorker() {
+        try {
+            worker = new Worker('ui/sfx_worker.js');
+            worker.onmessage = e => addTake(e.data.name, e.data);
+            // No worker after all: the takes not yet back render here.
+            worker.onerror = () => {
+                worker = null;
+                for (const n in asked) asked[n] = takes[n] ? takes[n].length : 0;
+                setTimeout(drain, 0);
+            };
+        } catch (err) { worker = null; }
     }
     function drain() {
         if (!ctx) return;
-        const name = wanted.find(n => !takes[n] || takes[n].length < syn.takes);
+        if (worker) {
+            for (const name of wanted) while ((asked[name] || 0) < syn.takes) {
+                asked[name] = (asked[name] || 0) + 1;
+                worker.postMessage({ name, sr: ctx.sampleRate, seed: asked[name] });
+            }
+            return;
+        }
+        const name = wanted.find(n => (asked[n] || 0) < syn.takes);
         if (!name) return;
         renderTake(name);
         setTimeout(drain, 0);

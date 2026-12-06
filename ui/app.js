@@ -3,14 +3,17 @@
 // the indoor range (fitting attachments).
 const App = (() => {
     const cfg = gameConfig, D2R = Math.PI / 180;
-    let world, view, fx, anim, vm, cam, post, canvas, last = 0, playing = false;
+    let world, view, fx, anim, vm, cam, post, soldiers, canvas, last = 0, playing = false;
     // started: the game has had the pointer once (Esc then means resume);
     // resumeHint: the pause menu was closed with Esc but the browser would
     // not lock the pointer on Esc, so the next click or key does.
     let started = false, pausedAt = 0, resumeHint = false;
-    let turnYaw = 0, turnPitch = 0, prevCrouch = false, best = 0, newBest = false;
+    let turnYaw = 0, turnPitch = 0, lastRoll = 0, prevCrouch = false, best = 0, newBest = false;
     let fpsN = 0, fpsT = 0, fps = 0;
-    const tracerQueue = [];
+    // Tracers and muzzle smoke start at the muzzle as drawn, known once the
+    // gun is posed for the frame.
+    const tracerQueue = [], smokeQueue = [];
+    let warmed = false;
     const tmpV = new THREE.Vector3(), tmpV2 = new THREE.Vector3(), tmpQ = new THREE.Quaternion(), bufSize = new THREE.Vector2();
     const keyDir = new THREE.Vector3(), keyArr = [0, 0, 0], keyCol = new THREE.Color(), tmpCol = new THREE.Color();
 
@@ -20,10 +23,13 @@ const App = (() => {
         world = Sim.create(cfg, (Date.now() & 0xffff) + 1, Settings.parts());
         const G = cfg.graphics;
         view = WorldView.create(canvas, world);
-        fx = Fx.create(view.scene, { sparkHdr: G.sparkHdr, tracerHdr: G.tracerHdr });
+        fx = Fx.create(view.scene, { fx: G.fx, sparkHdr: G.sparkHdr, tracerHdr: G.tracerHdr, surfaces: view.surfaces });
+        // The soldiers build in workers meanwhile (their detail by the quality chosen at start).
+        soldiers = SoldiersView.create(view.scene, cfg, { res: cfg.soldiers.res[Settings.get('quality')] || cfg.soldiers.res.medium });
+        soldiers.build().catch(e => console.error('soldiers', e));
         anim = WeaponAnim.create();
         vm = Viewmodel.create({
-            makeGun: Guns.make, flashHdr: G.flashHdr,
+            makeGun: Guns.make, flash: G.fx.flash,
             sleeveMat: Materials.cloth(0x4b5541, 0.95), gloveMat: Materials.cloth(0x2a2a2c, 0.8)
         });
         vm.setLighting({ dir: G.sun.dir, color: G.sun.color, intensity: G.sun.intensity, env: view.env, envIntensity: G.gun.env, fill: G.gun.fill });
@@ -48,7 +54,6 @@ const App = (() => {
         view.resize();
         view.renderer.getDrawingBufferSize(bufSize);
         post.setSize(bufSize.x, bufSize.y);
-        fx.setScale(post.height, view.camera.fov);
     }
 
     // Graphics preset (gameConfig.graphics.quality): resolution, MSAA, AO,
@@ -63,6 +68,8 @@ const App = (() => {
             ao: Q.ao ? { ...G.ao, samples: Q.ao, half: Q.aoHalf } : null,
             bloom: Q.bloom ? G.bloom : null
         });
+        // With no bloom the muzzle flash's own glow stands in for it.
+        vm.flashGlow = Q.bloom ? 1 : G.fx.flash.glowNoBloom;
         resize();
     }
 
@@ -94,6 +101,7 @@ const App = (() => {
 
     function frame(now) {
         requestAnimationFrame(frame);
+        if (frozen) { last = now; return; }
         tick(now);
     }
     function tick(now) {
@@ -120,6 +128,8 @@ const App = (() => {
             if (debugHold) Object.assign(inp, debugHold);
             if (debugOnce) { Object.assign(inp, debugOnce); debugOnce = null; }
             Sim.step(world, inp, dt);
+            // Sprinting stands up straight: a toggled lean is let go.
+            if (world.player.sprinting) Input.clearLean();
             handleEvents(world.events);
             foleyStep();
         } else if (atBench) {
@@ -138,24 +148,29 @@ const App = (() => {
         const stride = p.sprinting ? cfg.player.sprintStride : cfg.player.stride;
         const stepRate = p.onGround ? Math.hypot(p.vx, p.vz) / stride : 0;
         if (p.crouched !== prevCrouch) { anim.impulse('crouch', p.crouched ? 1 : -0.6); prevCrouch = p.crouched; }
+        // A lean rolls the view (its top toward the side leaned to).
+        const roll = -p.lean * cfg.player.lean.roll, turnRoll = roll - lastRoll;
+        lastRoll = roll;
         const pose = anim.update(dt, {
             ads: Weapons.adsEase(world), sprint: p.sprinting, stepRate, grounded: p.onGround, crouch: p.crouch,
-            strafe: strafeOf(p), turnYaw, turnPitch,
-            action: { type: act.type, p: act.dur ? Math.min(1, act.t / act.dur) : 0, dur: act.dur, kind: act.kind, marks: act.marks, phase: act.phase },
+            strafe: strafeOf(p), turnYaw, turnPitch, turnRoll,
+            action: { type: act.type, p: act.dur ? Math.min(1, act.t / act.dur) : 0, dur: act.dur, kind: act.kind, marks: act.marks, phase: act.phase, from: act.from },
             empty: curW.mag === 0, lockBack: !!cdef.lockBack, style: vm.style
         });
 
         const eye = Player.eye(p, cfg.player);
-        cam.update(dt, { x: eye.x, eyeY: eye.y, z: eye.z, yaw: p.yaw + A.sway.y, pitch: p.pitch + A.sway.p, fov: vfov,
+        cam.update(dt, { x: eye.x, eyeY: eye.y, z: eye.z, yaw: p.yaw + A.sway.y, pitch: p.pitch + A.sway.p, roll, fov: vfov,
             stepRate, grounded: p.onGround, sprint: p.sprinting, ads: adsE, pose });
         const W = view.renderer.domElement.clientWidth || window.innerWidth, H = view.renderer.domElement.clientHeight || window.innerHeight;
         if (bench) benchView(dt, W / H);
         view.camera.updateMatrixWorld();
         view.update(world, dt);
+        soldiers.update(world, dt);
         // Indoors the gun's sun gives way to the lamps overhead, and the
         // sounds' outdoor tails to the room's reverb.
         const G = cfg.graphics, k = view.indoor, K = G.indoor.gunKey;
         Sfx.setRoom(k);
+        fx.setEnv(k);
         keyDir.fromArray(G.sun.dir).normalize().lerp(tmpV.fromArray(K.dir).normalize(), k);
         vm.setLighting({ dir: keyDir.toArray(keyArr), color: keyCol.set(G.sun.color).lerp(tmpCol.set(K.color), k), intensity: M.lerp(G.sun.intensity, K.intensity, k),
             envIntensity: M.lerp(G.gun.env, G.indoor.gunEnv, k), fill: M.lerp(G.gun.fill, G.indoor.gunFill, k) });
@@ -163,15 +178,19 @@ const App = (() => {
         const scoped = cdef.scope ? M.smooth(0.82, 0.96, A.ads) : 0;
         vm.visible = scoped < 0.98 && !(bench && bench.t > 0.02);
 
-        // Tracers start at the muzzle as seen on screen.
-        while (tracerQueue.length) {
-            const end = tracerQueue.shift(), m = vm.muzzleNdc();
+        // Tracers and smoke start at the muzzle as seen on screen: on the
+        // line through it from the eye (the gun is drawn with its own field
+        // of view), smoke drifting off along the bore.
+        while (tracerQueue.length || smokeQueue.length) {
+            const m = vm.muzzleNdc();
             tmpV.set(m.x, m.y, 0.5).unproject(view.camera).sub(view.camera.position).normalize();
-            tmpV2.copy(view.camera.position).addScaledVector(tmpV, 1.2);
-            fx.tracer(tmpV2, end);
+            if (tracerQueue.length) fx.tracer(tmpV2.copy(view.camera.position).addScaledVector(tmpV, 1.2), tracerQueue.shift());
+            else fx.smoke(tmpV2.copy(view.camera.position).addScaledVector(tmpV, G.fx.smoke.at), vm.muzzleDir(tmpV), smokeQueue.shift());
         }
-        fx.setScale(post.height, vfov);
         fx.update(dt);
+        // Once the gun is up, compile what has not been drawn yet (the muzzle
+        // flash, particles, tracers), so the first shot does not stall.
+        if (!warmed && vm.active) { post.compile(view.scene, view.camera, vm.scene, vm.camera); warmed = true; }
         post.render(view.scene, view.camera, vm.active ? vm.scene : null, vm.camera);
 
         const B = A.breath;
@@ -209,6 +228,7 @@ const App = (() => {
             if (F) for (const k in F) for (const c of F[k]) names.push(c[2]);
             if (def.cycleFoley) for (const c of def.cycleFoley) names.push(c[2]);
         }
+        for (const k in cfg.inspect.foley) for (const c of cfg.inspect.foley[k]) names.push(c[2]);
         const A = cfg.audio;
         Sfx.preload(names, { level: A.synthLevel, takes: A.takes, pitch: A.pitch, room: A.room });
     }
@@ -218,7 +238,9 @@ const App = (() => {
     // .empty; anchors start, end and its marks), each phase of a shell
     // reload (reload.foley[phase]: start, insert (one per shell), end, open,
     // port, close, pump; anchors start, end, back, fwd) and the bolt or pump
-    // cycle after a shot (cycleFoley; start, end, back, fwd). Each cue plays
+    // cycle after a shot (cycleFoley; start, end, back, fwd), and an
+    // inspection (inspect.foley.look; anchors start, end and its marks; .out
+    // when cut short, start and end). Each cue plays
     // as the clock passes it. When the action ends, or a phase or the next
     // shell begins, the cues left (a magazine landing) are queued with their
     // delay; a cancelled reload, or an action cut short by another, drops them.
@@ -229,6 +251,7 @@ const App = (() => {
         if (act.type === 'reload') return F && F[act.kind];
         if (act.type === 'shells') return F && F[act.phase];
         if (act.type === 'cycle') return def.cycleFoley;
+        if (act.type === 'inspect') return cfg.inspect.foley[act.phase];
         return null;
     }
     // Whether what the gun is doing now has its own foley (then the old
@@ -259,24 +282,36 @@ const App = (() => {
     function handleEvents(events) {
         const eye = Player.eye(world.player, cfg.player);
         for (const e of events) {
+            // A soldier's own doings are its body's to show.
+            if (e.actor) { soldiers.event(e); continue; }
             switch (e.type) {
                 case 'shot': {
                     // As fitted: a suppressor has its own shot and hardly any flash.
                     const def = Weapons.defOf(world, e.weapon);
                     if (def.shot) Sfx.play(def.shot, { room: 'shot' }); else Sfx.gun(def.kind);
                     anim.fire(def.vis, !!vm.data.boltOnFire);
-                    vm.fire(e.ads);
-                    tmpV.set(0, 0, -1).applyQuaternion(view.camera.quaternion);
-                    view.flash(tmpV2.copy(view.camera.position).addScaledVector(tmpV, 1.2), vm.data.flashLight);
+                    const look = def.flash || {};
+                    vm.fire(e.ads, look);
+                    // The flash's light on the world, from the muzzle as seen on screen.
+                    const m = vm.muzzleNdc();
+                    tmpV.set(m.x, m.y, 0.5).unproject(view.camera).sub(view.camera.position).normalize();
+                    view.flash(tmpV2.copy(view.camera.position).addScaledVector(tmpV, cfg.graphics.fx.smoke.at), look.light === undefined ? 1 : look.light);
+                    if (look.smoke) smokeQueue.push(look.smoke);
                     if (e.tracer && e.end) tracerQueue.push(e.end);
                     break;
                 }
                 case 'impact':
                     fx.impact(e, eye);
-                    if (!e.quiet) Sfx.impact(e.mat, e.dist);
+                    if (!e.quiet && !e.exit) Sfx.impact(e.mat, e.dist);
                     break;
                 case 'hit':
-                    if (e.kind === 'dummy' || e.kind === 'popup') {
+                    // Only the player's own hits are marked.
+                    if (e.by) break;
+                    if (e.kind === 'soldier') {
+                        Hud.hitmarker(e.zone, e.kill);
+                        Sfx.hitmark(e.zone, e.kill);
+                        Hud.damage(e.point, e.damage, e.head, e.kill);
+                    } else if (e.kind === 'dummy' || e.kind === 'popup') {
                         Hud.hitmarker(e.zone, e.kill);
                         Sfx.hitmark(e.zone, e.kill);
                         if (e.kind === 'dummy') Hud.damage(e.point, e.damage, e.head, e.kill);
@@ -342,6 +377,7 @@ const App = (() => {
             ['adsMode', '开镜', 'choice', ['hold', '按住'], ['toggle', '切换']],
             ['sprintMode', '冲刺', 'choice', ['hold', '按住'], ['toggle', '切换']],
             ['crouchMode', '蹲下 (C)', 'choice', ['hold', '按住'], ['toggle', '切换']],
+            ['leanMode', '侧身 (Q / E)', 'choice', ['hold', '按住'], ['toggle', '切换']],
             ['damageNumbers', '伤害数字', 'bool'],
             ['invertY', '反转 Y 轴', 'bool']
         ];
@@ -398,8 +434,11 @@ const App = (() => {
     // shows what they change. F, Esc or the button closes it. Fitted parts
     // are kept (Settings.parts).
     const SLOTS = [['muzzle', '枪口'], ['optic', '瞄具'], ['under', '下挂'], ['mag', '弹匣'], ['stock', '枪托']];
-    // What the panel compares: label, value, text, and whether more is better.
+    // What the panel compares: label, value, text, and whether more is
+    // better (null: neither, the change is shown uncoloured).
     const STATS = [
+        // A scope's magnification.
+        ['倍率', d => d.scope ? d.adsZoom : NaN, d => d.adsZoom + ' 倍', null],
         ['弹匣', d => d.mag, d => d.mag + (d.chamber ? ' + 1' : ''), true],
         ['垂直后坐', d => d.kickUp, d => d.kickUp.toFixed(2), false],
         ['水平后坐', d => d.kickSide, d => d.kickSide.toFixed(2), false],
@@ -454,9 +493,23 @@ const App = (() => {
             showPause();
         }, 500);
     }
-    // A gun model built for the bench: its right side to the camera.
+    // A gun model built for the bench: its right side to the camera, its
+    // surfaces reflecting the bench's softboxes (copies of the gun's
+    // materials, made once each) in place of the sky.
+    const benchMats = new Map();
+    function benchMat(m) {
+        if (!m.isMeshStandardMaterial) return m;
+        let b = benchMats.get(m);
+        if (!b) {
+            b = m.clone();
+            b.envMap = view.benchEnv; b.envMapIntensity = cfg.graphics.indoor.benchEnv.intensity;
+            benchMats.set(m, b);
+        }
+        return b;
+    }
     function benchModel(kind, parts) {
         const g = Guns.make(kind, parts);
+        g.traverse(c => { if (c.isMesh) c.material = Array.isArray(c.material) ? c.material.map(benchMat) : benchMat(c.material); });
         g.rotation.y = Math.PI / 2;
         g.updateMatrixWorld(true);
         return g;
@@ -553,9 +606,9 @@ const App = (() => {
         // (A stat the gun has not got, such as a magazine change on a gun
         // loaded shell by shell, is left out.)
         $('bench-stats').innerHTML = STATS.filter(([, val]) => Number.isFinite(val(d))).map(([label, val, txt, more]) => {
-            const a = val(ref), b = val(d), ch = a ? (b - a) / a : 0;
-            const cls = Math.abs(ch) < 0.005 ? '' : (ch > 0) === more ? 'good' : 'bad';
-            const delta = cls ? `${ch > 0 ? '+' : '−'}${Math.round(Math.abs(ch) * 100)}%` : '';
+            const a = val(ref), b = val(d), ch = a ? (b - a) / a : 0, moved = Math.abs(ch) >= 0.005;
+            const cls = !moved || more === null ? '' : (ch > 0) === more ? 'good' : 'bad';
+            const delta = moved ? `${ch > 0 ? '+' : '−'}${Math.round(Math.abs(ch) * 100)}%` : '';
             return `<tr><td>${label}</td><td>${txt(d)}</td><td class="${cls}">${delta}</td></tr>`;
         }).join('');
     }
@@ -568,6 +621,7 @@ const App = (() => {
             view.display.remove(spin);
             if (bench.gun) { spin.remove(bench.gun); dropModel(bench.gun); }
             bench = null;
+            post.blend(0, null);
             return;
         }
         // The turn: a flick spins on, slowing; the gun follows the dragged
@@ -596,6 +650,10 @@ const App = (() => {
         // Moved to its right, so the gun sits in the middle of the free part.
         benchCam.position.addScaledVector(tmpV2.set(1, 0, 0).applyQuaternion(benchCam.quaternion), dist * half * (1 - bench.free));
         const k = M.smooth(0, 1, bench.t), cam = view.camera;
+        // Close up, the frame's own look: ambient occlusion only in the
+        // gun's crevices (not a halo on the board behind it), a lighter
+        // vignette (not darkening the gun's ends).
+        post.blend(k, cfg.graphics.indoor.benchLook);
         cam.position.lerp(benchCam.position, k);
         cam.quaternion.slerp(benchCam.quaternion, k);
         const fov = M.lerp(cam.fov, B.fov, k);
@@ -640,7 +698,7 @@ const App = (() => {
 
     // Console helpers: play without pointer lock and drive the input by hand,
     // e.g. App.debug.play(); App.debug.hold({ ads: true }); App.debug.once({ slot: 2 }).
-    let debugHold = null, debugOnce = null;
+    let debugHold = null, debugOnce = null, frozen = false;
     return {
         start,
         debug: {
@@ -653,7 +711,11 @@ const App = (() => {
             once(o) { debugOnce = o; },
             look(dYaw, dPitch) { Sim.look(world, dYaw, dPitch); },
             // Run frames by hand (a hidden tab gets no animation frames).
-            run(seconds, fps = 60) { for (let i = 0; i < Math.round(seconds * fps); i++) tick(last + 1000 / fps); }
+            run(seconds, fps = 60) { for (let i = 0; i < Math.round(seconds * fps); i++) tick(last + 1000 / fps); },
+            // Stop the frame loop (the last frame stays on screen; run() still steps), to look at a moment.
+            freeze(on = true) { frozen = on; },
+            get fx() { return fx; },
+            get soldiers() { return soldiers; }
         }
     };
 })();
