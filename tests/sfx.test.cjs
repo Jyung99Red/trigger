@@ -130,6 +130,20 @@ test('hit feedback has weight but carries on a small speaker: low-mid body, a mi
     }
 });
 
+test('a bullet going by whizzes: short, falling from the highs as it passes, audible on a small speaker', () => {
+    for (let seed = 1; seed <= cfg.audio.takes; seed++) {
+        const x = Syn.render('whiz', 48000, seed), part = (a, b) => x.slice(Math.round(a * 48), Math.round(b * 48));
+        assert.ok(x.length < 0.4 * 48000, `take ${seed}: ${(x.length / 48).toFixed(0)} ms`);
+        // Coming (the first 50 ms) it is far brighter than going (100-200 ms).
+        const come = shareOver(part(0, 50), 2500), go = shareOver(part(100, 200), 2500);
+        assert.ok(come > go + 0.25, `take ${seed}: over 2.5 kHz ${(come * 100).toFixed(0)}% coming, ${(go * 100).toFixed(0)}% going`);
+        // Loudest round the pass, not at the start.
+        const rms = y => Math.sqrt(y.reduce((e, v) => e + v * v, 0) / y.length);
+        assert.ok(rms(part(50, 100)) > 2 * rms(part(0, 25)), `take ${seed}: builds to the pass`);
+        assert.ok(shareOver(x, 600) > 0.6, `take ${seed}: ${(shareOver(x, 600) * 100).toFixed(0)}% over 600 Hz`);
+    }
+});
+
 test('a steel plate rings: a strike, many partials that beat, ringing on for over a second; the impacts are short', () => {
     const x = Syn.render('steelRing', 48000, 1, true).dry, rms = (a, b) => { let e = 0; for (let i = a * 48; i < b * 48; i++) e += x[i] ** 2; return Math.sqrt(e / ((b - a) * 48)); };
     assert.ok(rms(0, 30) > rms(300, 330) * 2, 'it falls away');
@@ -137,10 +151,28 @@ test('a steel plate rings: a strike, many partials that beat, ringing on for ove
     // Bright as struck steel is, not a single tone: energy over 1.5 kHz and under it.
     const s = shareOver(firstMs(x, 200), 1500);
     assert.ok(s > 0.4 && s < 0.95, 'over 1.5 kHz ' + s.toFixed(2));
-    for (const name of ['impactFlesh', 'impactDummy', 'impactBoard', 'impactWood', 'impactConcrete', 'impactDirt', 'impactSoft']) {
+    for (const name of ['impactFlesh', 'impactDummy', 'impactBoard', 'impactWood', 'impactConcrete', 'impactDirt', 'impactSoft', 'impactMetal', 'impactSnap']) {
         const d = Syn.render(name, 48000, 1, true).dry;
         assert.ok(d.length < 48000 * 0.4, `${name} dry length ${d.length / 48000}`);
     }
+});
+
+test('a bullet striking close by snaps: its peak in the first milliseconds, bright, over almost at once; sheet steel rings a little', () => {
+    for (let seed = 1; seed <= cfg.audio.takes; seed++) {
+        const x = Syn.render('impactSnap', 48000, seed, true).dry;
+        let peak = 0, at = 0;
+        for (let i = 0; i < x.length; i++) if (Math.abs(x[i]) > peak) { peak = Math.abs(x[i]); at = i; }
+        assert.ok(at < 0.004 * 48000, `take ${seed}: peak at ${(at / 48).toFixed(1)} ms`);
+        assert.ok(shareOver(x, 2000) > 0.5, `take ${seed}: ${(shareOver(x, 2000) * 100).toFixed(0)}% over 2 kHz`);
+        const rms = (a, b) => { let e = 0; for (let i = a * 48; i < b * 48; i++) e += (x[i] || 0) ** 2; return Math.sqrt(e / ((b - a) * 48)); };
+        assert.ok(rms(0, 5) > 10 * rms(20, 40), `take ${seed}: over at once`);
+    }
+    // Snappier than the concrete impact it plays over: more of it in the first 3 ms.
+    const early = x => { let a = 0, b = 0; for (let i = 0; i < x.length; i++) { b += x[i] * x[i]; if (i < 3 * 48) a += x[i] * x[i]; } return a / b; };
+    assert.ok(early(Syn.render('impactSnap', 48000, 1, true).dry) > early(Syn.render('impactConcrete', 48000, 1, true).dry), 'sharper than concrete');
+    // The panel still rings 30 ms on (the concrete has stopped).
+    const tail = name => { const x = Syn.render(name, 48000, 1, true).dry; let e0 = 0, e1 = 0; for (let i = 0; i < 5 * 48; i++) e0 += x[i] ** 2; for (let i = 30 * 48; i < 40 * 48; i++) e1 += x[i] ** 2; return Math.sqrt(e1 / e0); };
+    assert.ok(tail('impactMetal') > 2 * tail('impactConcrete'), `metal ${tail('impactMetal').toFixed(3)}, concrete ${tail('impactConcrete').toFixed(3)}`);
 });
 
 test('the outdoor rifle shots have only a short tail; their hall versions ring on for seconds', () => {

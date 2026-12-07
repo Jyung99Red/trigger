@@ -28,7 +28,19 @@ const BodyAnim = (() => {
         stance: 18,            // hips turned right of the aim (degrees), the spine back
         feet: { width: 0.115, ahead: 0.1, behind: 0.08, out: 9 },
         crouch: { hips: 0.43, back: 0.06, pitch: 16, kneel: [0.12, 0.31], plant: 0.33 },
-        lean: { hips: 0.12, roll: 24, hipRoll: 0.3 },
+        // Leaning: the hips out `hips` m, the upper body over `roll` degrees
+        // as one piece from the waist (shares of it at the Hips, Spine,
+        // Spine1, Spine2; none higher, so the neck and head stay in line),
+        // the gun turned `cant` degrees about its bore the same way.
+        lean: { hips: 0.12, roll: 24, share: [0.35, 0.45, 0.2, 0], cant: 11, toEye: 0.8 },
+        // Running: the body leans forward `lean` degrees from the hips
+        // (going ahead faster than `from` m/s, all of it at `full`), the
+        // neck and head taking it back; each step the shoulders swing round
+        // `sway` degrees (the one over the foot behind comes forward), the
+        // hips `hips` the other way and the chest rolls `roll` toward the
+        // foot on the ground; `aimed` of the swing while aiming. The head
+        // stays on the aim.
+        run: { lean: 8, from: 1.5, full: 4.8, sway: 10, hips: 5, roll: 2.5, aimed: 0.4, share: [0.3, 0.35, 0.35] },
         aim: [0.22, 0.24, 0.24, 0.15, 0.15],   // shares of the aim's pitch: Spine, Spine1, Spine2, Neck, Head
         twist: [0.2, 0.2, 0.2],                // shares of the stance's yaw turned back by Spine, Spine1, Spine2 (the chest stays a little bladed)
         aimLean: 7, aimHips: 0.05,             // aiming: the body leans in (degrees at the hips), the hips forward (metres)
@@ -71,7 +83,7 @@ const BodyAnim = (() => {
         const hipsRest = len('Hips');
 
         // Per-frame state.
-        const st = { phase: 0, move: 0, crouch: 0, sprint: 0, ads: 0, lean: 0, kick: 0, flinch: V(), still: 1, aimPitch: 0, limp: 0, first: true };
+        const st = { phase: 0, move: 0, crouch: 0, sprint: 0, ads: 0, lean: 0, kick: 0, flinch: V(), still: 1, aimPitch: 0, limp: 0, first: true, spd: 1, mx: 0, mz: 0, run: 0 };
         const csQ = {}, csP = {};
         let gun = null, G = null;
 
@@ -152,18 +164,31 @@ const BodyAnim = (() => {
             const ya = s.yaw * Math.PI / 180, cy = Math.cos(ya), sy = Math.sin(ya);
             // Velocity in the rig's space: +z ahead, +x to the left.
             const vF = -(s.vx || 0) * sy - (s.vz || 0) * cy, vR = (s.vx || 0) * cy - (s.vz || 0) * sy;
+            // Down, it no longer walks, whatever velocity it still carries:
+            // the stride it had closes up as the knees give (its feet drawn
+            // in under it, so neither swings into the ground as it goes
+            // over), and then they stay put.
+            const down = s.alive === false && !st.first;
             const moving = s.onGround !== false && speed > 0.25 ? 1 : 0;
-            if (st.first) { st.crouch = s.crouch; st.sprint = s.sprint ? 1 : 0; st.ads = s.ads; st.lean = s.lean; st.aimPitch = s.pitch; st.still = 1 - moving; st.first = false; }
-            st.move += (Math.min(1, speed / 1.5) * moving - st.move) * k;
-            st.still += ((1 - moving) - st.still) * (1 - Math.exp(-dt * 4));
+            const ahead = down ? 0 : smooth(o.run.from, o.run.full, vF) * moving;
+            if (st.first) { st.crouch = s.crouch; st.sprint = s.sprint ? 1 : 0; st.ads = s.ads; st.lean = s.lean; st.aimPitch = s.pitch; st.still = 1 - moving; st.run = ahead; st.first = false; }
+            if (!down) {
+                st.move += (Math.min(1, speed / 1.5) * moving - st.move) * k;
+                st.still += ((1 - moving) - st.still) * (1 - Math.exp(-dt * 4));
+                // The way it walks, in rig space (+z ahead, +x left), unit
+                // (zero standing), and how fast (1 standing).
+                const spd = speed || 1;
+                st.spd = spd; st.mz = vF / spd; st.mx = -vR / spd;
+                const C = o.cycle[0] + o.cycle[1] * speed;
+                st.phase = (st.phase + (moving ? speed / C : 0) * dt * Math.PI * 2) % (Math.PI * 2);
+            } else st.move *= Math.exp(-dt * 3 / o.fall.buckle);
+            st.run += (ahead - st.run) * k;
             st.crouch += (s.crouch - st.crouch) * k;
             st.sprint += ((s.sprint ? 1 : 0) - st.sprint) * k;
             st.ads += ((s.alive === false ? 0 : s.ads) - st.ads) * Math.min(1, k * 1.5);
             st.limp = s.alive === false ? smooth(0, o.fall.buckle * 1.5, s.dead || 0) : 0;
             st.lean += (s.lean - st.lean) * k;
             st.aimPitch = s.pitch;
-            const C = o.cycle[0] + o.cycle[1] * speed;
-            st.phase = (st.phase + (moving ? speed / C : 0) * dt * Math.PI * 2) % (Math.PI * 2);
             st.kick *= Math.exp(-dt * o.kick.rate);
             st.flinch.multiplyScalar(Math.exp(-dt * o.flinch.rate));
 
@@ -179,24 +204,32 @@ const BodyAnim = (() => {
             const dead = s.alive ? 0 : smooth(0, o.fall.buckle, s.dead || 0) * (1 - 0.6 * smooth(o.fall.buckle * 0.4, o.fall.time, s.dead || 0));
             const hipsY = hipsRest.y - o.stillDrop - (o.walkDrop - o.stillDrop) * st.move - bob - o.crouch.hips * cr - 0.25 * dead;
             const stance = o.stance * (1 - sprint) * (1 - st.move * 0.5), aimLean = o.aimLean * st.ads * (1 - sprint);
+            // Running: leaning forward, the shoulders swinging round with
+            // the steps (the left forward as the right foot is), the hips
+            // the other way, the chest rolling onto the foot on the ground.
+            const Rn = o.run, swing = st.move * (1 - (1 - Rn.aimed) * st.ads), cph = Math.cos(st.phase);
+            const runLean = Rn.lean * st.run, sway = -Rn.sway * cph * swing, hipSway = Rn.hips * cph * swing, roll = Rn.roll * Math.sin(st.phase) * swing;
             B.Hips.position.set(-lean * o.lean.hips, hipsY, hipsRest.z - o.crouch.back * kneel + o.aimHips * st.ads * (1 - sprint) * (1 - kneel));
-            const hq = axisQ(Y, -stance, Qn());
-            hq.multiply(axisQ(X, o.crouch.pitch * cr + o.sprint.lean * sprint + aimLean, q1));
-            hq.multiply(axisQ(Z, o.lean.roll * o.lean.hipRoll * lean, q2));
+            const hq = axisQ(Y, -stance + hipSway, Qn());
+            hq.multiply(axisQ(X, o.crouch.pitch * cr + o.sprint.lean * sprint + aimLean + runLean, q1));
+            hq.multiply(axisQ(Z, o.lean.roll * o.lean.share[0] * lean, q2));
             B.Hips.quaternion.copy(hq).multiply(B.Hips.userData.rest);
             fk('Hips');
 
             // The spine turns back to the aim, takes the aim's pitch (and
-            // makes up the hips' lean forward), the lean's roll, a flinch.
+            // makes up the hips' lean forward, but for running's, which the
+            // neck and head make up), the lean's roll, the run's swing (the
+            // neck and head turning back from it), a flinch.
             const pitchNeed = st.aimPitch * (1 - sprint * 0.6) + o.crouch.pitch * cr + o.sprint.lean * sprint + aimLean;
-            const roll = o.lean.roll * (1 - o.lean.hipRoll) * lean;
             const spine = ['Spine', 'Spine1', 'Spine2', 'Neck', 'Head'];
             spine.forEach((n, i) => {
                 fk(n);
                 const r = Qn();
-                if (i < 3) r.multiply(axisQ(Y, stance * o.twist[i], q1));
-                r.multiply(axisQ(X, -pitchNeed * o.aim[i], q1));
-                if (i < 3) r.multiply(axisQ(Z, roll / 3, q1));
+                if (i < 3) r.multiply(axisQ(Y, stance * o.twist[i] + (sway - hipSway) * Rn.share[i], q1));
+                else r.multiply(axisQ(Y, -sway * 0.5, q1));
+                r.multiply(axisQ(X, -pitchNeed * o.aim[i] - (i < 3 ? 0 : runLean * 0.5), q1));
+                if (i < 3) r.multiply(axisQ(Z, o.lean.roll * o.lean.share[i + 1] * lean + roll * Rn.share[i], q1));
+                else r.multiply(axisQ(Z, -roll * 0.5, q1));
                 if (i < 2 && st.flinch.lengthSq() > 1e-6) r.multiply(axisQ(v1.copy(st.flinch).normalize(), st.flinch.length() * o.flinch.angle * 0.5, q1));
                 turn(n, r);
             });
@@ -235,7 +268,7 @@ const BodyAnim = (() => {
             const reload = s.reload >= 0 ? Math.sin(Math.min(1, s.reload) * Math.PI) : 0;
             pitch -= 14 * reload + o.fall.gun * st.limp;
             gunQ.copy(axisQ(X, -pitch, q1)).multiply(axisQ(Y, yaw, q2)).multiply(axisQ(Y, 180, q3))
-                .multiply(axisQ(Z, o.sprint.roll * sprint + 22 * reload, q2));
+                .multiply(axisQ(Z, o.sprint.roll * sprint + 22 * reload + o.lean.cant * st.lean * (1 - sprint), q2));
             const f = aimF.set(0, 0, -1).applyQuaternion(gunQ);
             if (G.stock) {
                 pocket.fromArray(o.sprint.pocket).multiplyScalar(sprint).add(v2.fromArray(o.pocket)).applyQuaternion(chest).add(csP.RightArm);
@@ -246,6 +279,17 @@ const BodyAnim = (() => {
                 gunP.addScaledVector(f, o.noStock).sub(v3.copy(G.sight).applyQuaternion(gunQ));
             }
             gunP.addScaledVector(f, -o.kick.back * st.kick);
+            // Leaning and aiming, the gun comes to the eye (the stock sliding
+            // on the shoulder, lean.toEye of the way) rather than the head
+            // bending over to the gun, so the head stays in line with the
+            // body leaning.
+            const toEye = G.stock ? o.lean.toEye * Math.min(1, Math.abs(st.lean)) * st.ads * (1 - sprint) * (1 - reload) : 0;
+            if (toEye > 1e-3) {
+                const d = v3.copy(G.sight).applyQuaternion(gunQ).add(gunP);
+                d.y += o.weld.over;
+                d.subVectors(eyeNow(), d); d.addScaledVector(f, -d.dot(f));
+                gunP.addScaledVector(d, toEye);
+            }
             gun.position.copy(gunP); gun.quaternion.copy(gunQ);
             if (G.mag) G.mag.visible = !(s.reload >= 0 && s.reload > (s.magOut ?? 0.3) && s.reload < (s.magIn ?? 0.7));
             if (G.stock) weld(f, st.ads * (1 - sprint) * (1 - reload));
@@ -313,11 +357,7 @@ const BodyAnim = (() => {
 
             // Legs: feet planted, swinging through a step when walking; when
             // crouched and still, down on the right knee.
-            const F = o.feet, mv = st.move;
-            const spd = Math.hypot(s.vx || 0, s.vz || 0) || 1;
-            const ya = s.yaw * Math.PI / 180, cy = Math.cos(ya), sy = Math.sin(ya);
-            // Unit move direction in rig space (+z ahead, +x left).
-            const mz = (-(s.vx || 0) * sy - (s.vz || 0) * cy) / spd, mx = -((s.vx || 0) * cy - (s.vz || 0) * sy) / spd;
+            const F = o.feet, mv = st.move, spd = st.spd, mz = st.mz, mx = st.mx;
             const C = o.cycle[0] + o.cycle[1] * spd, A = o.stride * C * mv;
             for (const side of ['Left', 'Right']) {
                 const L = side === 'Left', sgn = L ? 1 : -1;

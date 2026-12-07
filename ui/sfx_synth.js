@@ -9,6 +9,11 @@
 //           attack, spread (each mode's pitch per take, a fraction),
 //           pitch (the whole layer's per take) }
 //   thump   a falling sine { at, f0, f1, sweep, decay, gain }
+//   whiz    something flying past: noise through a band { q } whose
+//           centre falls from f0 to f1 round `pass` s (over about `width`
+//           s, the Doppler shift), loudest then and fading either side as
+//           1 / (1 + (t - pass)^2 / width^2), with a sine whistle at `tone`
+//           x the centre (its own `toneGain`); `dur` s long, `gain`
 // then optional drive (soft saturation keeping the peak, or setting it to
 // norm so every take is as loud: drive 2-3 adds bite; crest sets the
 // drive from the first 50 ms's RMS instead of the peak), early echoes (band-limited copies: [delay, gain, centre Hz]) and a
@@ -237,6 +242,17 @@ const SfxSynth = (() => {
             drive: 2, norm: 1.05
         },
 
+        // A bullet passing close by the player (the user's, 2026-12-07: a
+        // "xiu", not a crack): a hiss falling from the high mids as it goes
+        // by, a fainter whistle over it, and a breathier low band under it.
+        whiz: {
+            layers: [
+                { k: 'whiz', at: 0, f0: 4800, f1: 1300, pass: 0.075, width: 0.03, q: 2.4, dur: 0.24, gain: 1, tone: 0.5, toneGain: 0.05 },
+                { k: 'whiz', at: 0.004, f0: 1500, f1: 480, pass: 0.08, width: 0.04, q: 1.3, dur: 0.26, gain: 0.55 }
+            ],
+            drive: 1.4, norm: 0.7
+        },
+
         // A bullet striking things downrange (ui/sfx.js plays them late by
         // the distance, quieter and duller farther off). steelRing: a hard
         // strike (lead splashing on armour plate), the plate's mass knocked
@@ -323,6 +339,30 @@ const SfxSynth = (() => {
                 { k: 'noise', at: 0.004, type: 'bandpass', f: 2800, q: 0.6, attack: 0.008, decay: 0.035, gain: 0.25 }
             ],
             drive: 1.3, norm: 0.55, ...IMPACT_ROOM
+        },
+        // Sheet steel (a car, a truck): a hard clank and the panel's short ring.
+        impactMetal: {
+            layers: [
+                { k: 'noise', at: 0, type: 'highpass', f: 2500, q: 0.7, attack: 0.0001, decay: 0.001, gain: 0.8 },
+                { k: 'noise', at: 0, type: 'bandpass', f: 2200, q: 1, attack: 0.0002, decay: 0.004, gain: 0.8 },
+                { k: 'modes', at: 0.0003, spread: 0.06, modes: [[640, 0.05, 0.16], [1270, 0.04, 0.12], [2150, 0.03, 0.09], [3480, 0.02, 0.05]] },
+                { k: 'noise', at: 0.001, type: 'lowpass', f: 350, q: 0.7, attack: 0.002, decay: 0.014, gain: 0.5, order: 2 }
+            ],
+            drive: 1.5, norm: 0.7, ...IMPACT_ROOM
+        },
+        // Another's bullet striking close by (ui/sfx.js snap), over the
+        // surface's own sound: a sharp "pa", a bright crack with a little
+        // body, slapping back off what is near.
+        impactSnap: {
+            layers: [
+                { k: 'noise', at: 0, type: 'highpass', f: 2500, q: 0.7, attack: 0.0001, decay: 0.0012, gain: 1.2 },
+                { k: 'noise', at: 0, type: 'bandpass', f: 4200, q: 0.9, attack: 0.0001, decay: 0.0035, gain: 0.9 },
+                { k: 'noise', at: 0.0003, type: 'bandpass', f: 1500, q: 0.8, attack: 0.0003, decay: 0.005, gain: 0.8 },
+                { k: 'noise', at: 0.0008, type: 'lowpass', f: 450, q: 0.7, attack: 0.001, decay: 0.01, gain: 0.45, order: 2 }
+            ],
+            drive: 1.9, norm: 0.85,
+            echoes: [[0.03, 0.22, 2400], [0.075, 0.1, 1600]],
+            reverb: { rt60: 0.5, damp: 3000, mix: 0.12, hp: 300 }
         },
         // The indoor range's acoustic ceiling and baffles: a soft, dead thud.
         impactSoft: {
@@ -1114,6 +1154,7 @@ const SfxSynth = (() => {
     const env = (t, attack, decay) => (t < attack ? t / attack : Math.exp(-(t - attack) / decay));
 
     function layerLen(L) {
+        if (L.k === 'whiz') return L.at + L.dur;
         if (L.k === 'modes') return L.at + (L.attack || 0.0003) + Math.max(...L.modes.map(m => m[1])) * 7 + 0.001;
         return L.at + envLen(L.attack || 0.001, L.decay);
     }
@@ -1133,6 +1174,23 @@ const SfxSynth = (() => {
         for (const [f0, decay, g] of L.modes) {
             const f = f0 * pk * (1 + (rnd() * 2 - 1) * sp), ph = rnd() * Math.PI * 2, n = Math.ceil((atk + decay * 7) * sr), w = 2 * Math.PI * f / sr;
             for (let i = 0; i < n && at + i < out.length; i++) out[at + i] += Math.sin(ph + w * i) * env(i / sr, atk, decay) * g;
+        }
+    }
+    // A whiz (see the top): the band's filter retuned every 16 samples as
+    // its centre falls; the whole layer a little higher or lower per take.
+    function addWhiz(out, L, sr, rnd, jit) {
+        const at = Math.round((L.at + jit) * sr), n = Math.ceil(L.dur * sr), k = 0.93 + rnd() * 0.14, pass = L.pass * (0.9 + rnd() * 0.2);
+        const fOf = t => (L.f1 + (L.f0 - L.f1) * 0.5 * (1 - Math.tanh((t - pass) / L.width))) * k;
+        let x1 = 0, x2 = 0, y1 = 0, y2 = 0, c = null, ph = rnd() * Math.PI * 2;
+        for (let i = 0; i < n && at + i < out.length; i++) {
+            const t = i / sr, f = fOf(t), u = (t - pass) / L.width;
+            if (i % 16 === 0) c = biquad('bandpass', f, L.q, sr);
+            const x = rnd() * 2 - 1, y = c[0] * x + c[1] * x1 + c[2] * x2 - c[3] * y1 - c[4] * y2;
+            x2 = x1; x1 = x; y2 = y1; y1 = y;
+            let v = y * L.gain;
+            if (L.tone) { ph += 2 * Math.PI * f * L.tone / sr; v += Math.sin(ph) * L.toneGain; }
+            // In from nothing over 20 ms and out over the last 30.
+            out[at + i] += v / (1 + u * u) * Math.min(1, t / 0.02, (L.dur - t) / 0.03);
         }
     }
     function addThump(out, L, sr, rnd, jit) {
@@ -1294,6 +1352,7 @@ const SfxSynth = (() => {
             if (L.k === 'print') addPrint(dry, ptail = ptail || new Float32Array(n), printOf(L.print), L, sr, rnd);
             else if (L.k === 'noise') addNoise(dry, L, sr, rnd, jit);
             else if (L.k === 'modes') addModes(dry, L, sr, rnd, jit);
+            else if (L.k === 'whiz') addWhiz(dry, L, sr, rnd, jit);
             else addThump(dry, L, sr, rnd, jit);
         }
         // Drive: soft saturation of the dry sound that keeps its peak (bite

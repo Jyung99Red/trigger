@@ -32,8 +32,8 @@ const gameConfig = {
         sens: 2.5,          // x 0.022 degrees per mouse count (Source scale)
         adsSens: 1.0,       // on top of the zoom-matched ADS sensitivity
         fov: 95,            // horizontal at 16:9
-        // Aim, sprint and crouch toggle by default (the user's, 2026-12-07).
-        adsMode: 'toggle', sprintMode: 'toggle', crouchMode: 'toggle', leanMode: 'hold',
+        // Aim, sprint, crouch and lean toggle by default (the user's, 2026-12-07).
+        adsMode: 'toggle', sprintMode: 'toggle', crouchMode: 'toggle', leanMode: 'toggle',
         volume: 0.8, damageNumbers: true, invertY: false,
         quality: 'medium',  // key of graphics.quality
         touchSens: 1.0,     // x touch.degPerPx
@@ -125,6 +125,10 @@ const gameConfig = {
             flash: { time: 0.05, hdr: 4, coreHdr: 2, core: 0xfff4d8, color: 0xffa03a, tip: 0xff4c10, adsScale: 0.85, glow: 0.25, glowNoBloom: 2.5,
                 light: { color: 0xffb060, vm: 4, vmRange: 1.6, world: 2.5, worldRange: 8, time: 0.06 },
                 sparks: { speed: [14, 34], life: [0.04, 0.12], size: 0.005, stretch: 0.01, spread: 0.12 } },
+            // A soldier's muzzle flash (its gun's look, as fitted): `size` x
+            // as big; it lights the world (the one muzzle light, the
+            // player's own shot first) only within `light` m of the eye.
+            soldierFlash: { size: 1, light: 30 },
             // Smoke after a shot, out of the muzzle as seen on screen (from
             // `at` metres in front of the eye), n puffs per unit of the
             // gun's flash.smoke.
@@ -720,9 +724,23 @@ const gameConfig = {
         // air / (1 + dist / airDist) Hz. steel: the plate's ring, its own dB,
         // falling off at a share (`fall`) of the others' rate (it carries),
         // energyDb dB for each doubling of the blow's damage over `ref`
-        // (within energyRange), pitch (0.25 / size)^sizePitch.
+        // (within energyRange), pitch (0.25 / size)^sizePitch. snap: another's
+        // bullet striking within `near` m of the player's head (on `mats`):
+        // a sharp crack over that, dB within `close` m, `fall` dB quieter
+        // for each doubling past it, panned up to `pan` toward its side.
         impact: { db: 0, near: 6, fall: 4.5, far: 120, air: 20000, airDist: 40,
-            steel: { db: 2, fall: 0.5, ref: 30, energyDb: 2.5, energyRange: [-5, 3], sizePitch: 0.6 } },
+            steel: { db: 2, fall: 0.5, ref: 30, energyDb: 2.5, energyRange: [-5, 3], sizePitch: 0.6 },
+            snap: { near: 8, close: 2, db: 1, fall: 5, pan: 0.7, mats: ['concrete', 'wood', 'steel'] } },
+        // Another soldier's footsteps (ui/sfx.js step; none crouched): dB
+        // within `near` m, `fall` dB quieter for each doubling past it,
+        // unheard past `far` m, panned up to `pan` toward their side.
+        steps: { db: -2, near: 2, fall: 6, far: 30, pan: 0.8 },
+        // A bullet passing within `near` m of the player's head (not the
+        // player's own; ui/sfx.js whiz): dB within `close` m, falling as
+        // the distance grows (6 dB a doubling), panned up to `pan` toward
+        // the side it passed on, heard as it gets there (`speed` m/s from
+        // the muzzle).
+        whiz: { near: 2.5, close: 0.5, db: -3, pan: 0.85, speed: 800 },
         // The indoor range's room (SfxSynth.room, convolved in ui/sfx.js):
         // going in (view.indoor, 0 to 1) fades the sends up and the
         // outdoor tails baked into the shots out. From range.hall, 20 x 43
@@ -800,12 +818,18 @@ const gameConfig = {
     // most `max`, fading over `fade` s) and while health is under `low`;
     // where a hit came from, an arc round the crosshair for `arrow` s; a
     // shot by a soldier heard `quiet` dB down every doubling of distance
-    // past `near` m. Down: the gun lowered over `lower` s, the eye falling
+    // past `near` m, a teammate's `friend` dB quieter still (the user's,
+    // 2026-12-07). Down: the gun lowered over `lower` s, the eye falling
     // to `eye` m over the feet in `fall` s and rolling `roll` degrees the
     // way the bullet went, the picture easing to `look` (Post.blend) over
     // `grey` s.
-    hurt: { edge: 0.02, max: 0.7, fade: 0.8, low: 40, arrow: 2.2, near: 8, quiet: 5,
+    hurt: { edge: 0.02, max: 0.7, fade: 0.8, low: 40, arrow: 2.2, near: 8, quiet: 5, friend: 4,
         down: { lower: 0.35, fall: 0.7, eye: 0.35, roll: 24, grey: 1.2, look: { saturation: 0.12, contrast: 1.08, vignette: 0.75 } } },
+
+    // The kill feed (ui/hud.js, top right; the user's, 2026-12-07): the
+    // last `max` soldiers killed (the player among them), each shown
+    // `time` s, fading over its last `fade` s.
+    feed: { max: 5, time: 6, fade: 0.8 },
 
     // Soldiers (core/soldiers.js): the two sides' people, AI now, players
     // online later. Their bodies move by `player` above.
@@ -848,6 +872,94 @@ const gameConfig = {
         // its DEFAULTS).
         res: { low: 3, medium: 2, high: 1.5 },
         anim: {}
+    },
+
+    // The soldiers' minds (core/ai.js), in the village. Distances in
+    // metres, times in seconds, angles in degrees.
+    ai: {
+        // The map as they know it: a grid of `cell` squares, free where a
+        // body (its radius + margin) stands on the ground; a cell by a wall
+        // costs wallCost more to walk (paths keep off walls); boxes
+        // bucketed in `bucket` squares for sight.
+        cell: 0.3, margin: 0.03, wallCost: 0.6, bucket: 4,
+        // Seeing, every `sense` s: within `fov` of where it faces (or `near`
+        // any way), out to `sight`, nothing solid in between. Noticing takes
+        // notice[0] + notice[1] x distance s, faster `moving` x when the foe
+        // moves and `firing` x just after it fires, slower (`side` x) off the
+        // middle half of the view. One in sight `recall` s ago is known again
+        // at once; out of sight, what was noticed fades over `forget` s; where
+        // a foe was is remembered `memory` s; one noticed `glance` of the way
+        // is looked at. It fights the nearest in sight (or out of it less
+        // than `keep` s), the one it fights counted `stick` m nearer than it
+        // is (twice that for one that just hit it).
+        sense: 0.1, fov: 150, near: 3, sight: 100, notice: [0.2, 0.012], moving: 1.6, firing: 3, side: 0.55,
+        recall: 2.5, forget: 1.5, memory: 10, glance: 0.3, keep: 0.5, stick: 4,
+        // Hearing: a shot within shot[0] (suppressed shot[1]), a footstep
+        // within step[0] (sprinting step[1]), known to within `guess` x the
+        // distance; noticed by notice[0] (a step), [1] (a shot), [2] (hit,
+        // or a bullet past its head). Noises last `keep` s.
+        hear: { shot: [80, 25], step: [8, 16], guess: 0.15, notice: [0.3, 0.5, 0.75], keep: 1 },
+        // A bullet within fire.near of a soldier's head puts it under fire.
+        fire: { near: 1.6 },
+        // It holds fire with a teammate within `friend` of the line.
+        friend: 0.45,
+        // A new target is first shot at after react[0..1] s.
+        react: [0.3, 0.55],
+        // Aim: off by `first` on a new target, settling to `track` (time
+        // constant `settle`); x (1 + move x its own speed share + cross x the
+        // target's speed across its view, m/s); + flinch for flinchT s after a
+        // hit. The error drifts a new way every `wander` s, eased at `ease`
+        // a second, pitch `flat` x yaw. It turns closing `gain` of the gap a
+        // second on a target (`look` otherwise; soldiers.turn at most), and
+        // looks `low` below the eye line when not aiming; it leads a moving
+        // target by its velocity x `lead` s (the turn's lag). It fires within
+        // `cone` (+ the target's half width) of where it means to aim; a
+        // burst at the head `head` of the time.
+        aim: { first: 4, track: 0.6, settle: 0.8, move: 1.0, cross: 0.12, flat: 0.6, wander: [0.3, 0.7], ease: 5,
+            gain: 10, look: 5, low: 6, lead: 0.08, cone: 1.2, head: 0.15, flinch: 1.5, flinchT: 0.35 },
+        // Trigger: bursts of `near` rounds (closer than range[0]), `mid`, `far`
+        // (past range[1]), then a pause of `pause` x (1 + distance / slow);
+        // a pistol a shot every `semi` x the same.
+        burst: { near: [5, 9], mid: [3, 6], far: [2, 4], range: [12, 30], pause: [0.25, 0.6], slow: 30, semi: [0.25, 0.45] },
+        // Aims down sights past adsNear; reloads at `reload` x the magazine
+        // with nothing in sight.
+        adsNear: 6, reload: 0.35,
+        // In the open: crouched `crouch` of the fights (not within `close`);
+        // closes in on one past `far`; steps side to side `strafe` of the
+        // time, for strafeT s at a time, at `pace`.
+        open: { crouch: 0.35, close: 6, far: 45, strafe: 0.6, strafeT: [0.6, 1.5], pace: 0.8 },
+        // Cover: cells within `reach` of a box at least minH high. Hidden
+        // crouched: lines from the threat's eye to lowY over the spot are
+        // blocked (tallY too: hidden standing). Looked for within `radius`,
+        // best `best` from the threat, `keep` from a teammate's (`room` from
+        // anyone standing), the
+        // `tries` likeliest judged, + `seen` for each other known foe that
+        // sees it, a path at most `detour` x straight. Sought when hit or
+        // shot at in the last `hurt` s, under `low` health, reloading, or
+        // (`chance` of the fights) a target farther than `near`; again
+        // after `retry` s; left for a target within `close`. Sprints there
+        // past `dash` when hurt, stops within `at` of it, gives up after
+        // `give` s. There: hides `hide` s, peeks `peek` s; judged again when
+        // the threat moves `shift` or where it is becomes better known; left
+        // when seen hiding, or after `wait` s seeing no one.
+        // Reloads hidden under reload x the magazine. After `hold` s there
+        // unhurt it moves up to cover at least `step` nearer the threat.
+        cover: { minH: 0.9, reach: 0.6, lowY: [0.6, 0.95], tallY: [1.3, 1.75], radius: 14, best: [8, 30], keep: 2.2, room: 1, tries: 30,
+            seen: 8, detour: 1.8, chance: 0.65, near: 12, close: 5, hurt: 1.5, low: 60, retry: [1, 2], dash: 3, give: 6,
+            hide: [0.9, 2.0], peek: [1.5, 3.2], shift: 2.5, wait: 7, reload: 0.6, hold: [6, 14], step: 6, at: 0.12 },
+        // Walking: a waypoint is reached within `reach`, slowing over the
+        // last `slow` m to the goal; searching at
+        // `search` x a walk, done within `found`; sprints when no foe was
+        // known for `calm` s and the way is longer than `sprint`; a new path
+        // every `repath` s or when the goal moves `regoal` (A* gives up after
+        // `limit` cells; `budget` searches a step among them all); slower
+        // than stuck[0] m/s for stuck[1] s, a step aside for stuck[2] s.
+        move: { reach: 0.45, slow: 0.8, search: 0.7, found: 2.5, sprint: 10, calm: 4, repath: 2.5, regoal: 3, limit: 40000, budget: 2, stuck: [0.35, 0.6, 0.5] },
+        // Once its lane is walked: where the team saw a foe in the last
+        // `intel` s (within `near`), else a cover cell `band` of the way from
+        // its side's spawn to the other's, up to `wide` off the line; a new
+        // one every `keep` s.
+        roam: { keep: [15, 30], intel: 12, near: 3, band: [0.35, 0.8], wide: 18 }
     },
 
     // The range. Boxes stand on the ground: x and z are spans, h the height
@@ -1060,9 +1172,10 @@ const gameConfig = {
         // [count, from, to] metres from the middle (none within 4 m of the
         // walls); `sag`, m, of the wires between the poles.
         scenery: { plane: 700, hills: [18, 130, 230], trees: [170, 38, 110], houses: [14, 48, 85], sag: 0.45 },
-        // Soldiers on patrol (until the AI): west ones, turned half round
-        // for east; the player is a fourth on its side, so east has one
-        // more of its own (`one`).
+        // The soldiers (AI.brain): each walks its lane (`path`) first, then
+        // fights as the AI sees fit. West ones, turned half round for east;
+        // the player is a fourth on its side, so east has one more of its
+        // own (`one`).
         soldiers: [
             { side: 'west', path: [[-3, 35], [-5, 17], [-5, 4]] },
             { side: 'west', path: [[3, 35], [4.5, 16.5], [13, 16.5]] },

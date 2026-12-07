@@ -96,6 +96,16 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0d10; col
 #down .big { font-size: 46px; font-weight: 700; letter-spacing: 10px; color: #ff5a4a; }
 #down-by { font-size: 16px; margin-top: 8px; color: rgba(255,255,255,0.88); }
 #down-t { font-size: 14px; margin-top: 14px; color: rgba(255,255,255,0.6); font-variant-numeric: tabular-nums; }
+/* The kill feed: killer, gun, killed; the player yellow, teammates blue, enemies red. */
+#feed { position: absolute; right: 22px; top: 16px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px;
+    font-size: 13px; text-shadow: 0 1px 2px #000; pointer-events: none; }
+#feed div { display: flex; gap: 8px; align-items: baseline; padding: 3px 9px; border-radius: 3px; background: rgba(0,0,0,0.32); white-space: nowrap; }
+#feed div.mine { background: rgba(0,0,0,0.5); box-shadow: inset 0 0 0 1px rgba(255,210,74,0.45); }
+#feed .me { color: #ffd24a; font-weight: 700; }
+#feed .friend { color: #7cc4ff; }
+#feed .foe { color: #ff7a6a; }
+#feed .gun { color: rgba(255,255,255,0.7); font-size: 12px; }
+#feed .hs { color: #ffd24a; font-size: 11px; }
 #fps { position: absolute; left: 18px; bottom: 12px; font-size: 11px; color: rgba(255,255,255,0.45); }
 #help { position: absolute; right: 22px; top: 16px; font-size: 12px; line-height: 1.8; text-align: right; color: rgba(255,255,255,0.75); text-shadow: 0 1px 2px #000; }
 
@@ -198,6 +208,11 @@ body.touch #weapon { right: calc(214px + env(safe-area-inset-right)); bottom: au
 body.touch #ammo-mag { font-size: 30px; }
 body.touch #stats { left: calc(14px + env(safe-area-inset-left)); top: 8px; font-size: 11px; line-height: 1.5; }
 body.touch #fps { display: none; }
+/* Under the guns and pause buttons; the last two only, clear of the
+   inspect button on a phone held sideways (390 px high). */
+body.touch #feed { right: calc(10px + env(safe-area-inset-right)); top: 58px; font-size: 11px; gap: 3px; }
+body.touch #feed div { padding: 2px 7px; gap: 6px; }
+body.touch #feed div:nth-last-child(n+3) { display: none; }
 body.touch #prompt { top: calc(50% + 110px); }
 /* Menu on a phone held sideways. */
 .touch-keys { display: none; }

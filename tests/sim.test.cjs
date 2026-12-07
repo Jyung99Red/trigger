@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs'), vm = require('vm'), path = require('path');
 
-const FILES = ['game_config.js', 'core/math.js', 'core/range.js', 'core/player.js', 'core/weapons.js', 'core/targets.js', 'core/soldiers.js', 'core/sim.js'];
+const FILES = ['game_config.js', 'core/math.js', 'core/range.js', 'core/player.js', 'core/weapons.js', 'core/targets.js', 'core/soldiers.js', 'core/ai.js', 'core/sim.js'];
 function load() {
     const ctx = vm.createContext({ console, Math });
     for (const f of FILES) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', f), 'utf8'), ctx, { filename: f });
@@ -1212,18 +1212,211 @@ test('the village houses: in through a door, not a window; bullets through a win
     assert.ok(r.roof.x < -22 && Math.abs(r.roof.y - 3.25) < 1e-6, 'onto the roof: ' + JSON.stringify(r.roof));
 });
 
-test('the village soldiers walk their patrols without sticking, and the range is built as before', () => {
+// ---- the soldiers' minds (core/ai.js) ----
+vm.runInContext(`
+    // The village with only the AI soldiers listed ({ side, x, z, yaw,
+    // lane, stay }) and the player at me { x, z, yaw }.
+    function aiVillage(list, me) {
+        const w = Sim.create(gameConfig, 7, undefined, { map: 'village', soldiers: false });
+        const us = list.map(o => Soldiers.create(w, { side: o.side || 'east', spawn: { x: o.x, z: o.z, yaw: o.yaw === undefined ? 180 : o.yaw },
+            brain: AI.brain(o.lane || [], { stay: o.stay }) }));
+        if (me) place(w, me.x, me.z, me.yaw || 0, 0);
+        return { w, us };
+    }
+    // Is the straight line from a to b blocked by the map, as bullets see it?
+    function blocked(w, a, b) {
+        const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, l = Math.hypot(dx, dy, dz);
+        const h = Range.raycast(w.map, a, { x: dx / l, y: dy / l, z: dz / l }, l);
+        return !!h && h.t < l - 1e-3;
+    }
+`, g);
+
+test('the soldiers\' map: free cells clear of walls, a way in through a door, sight as the bullets see it', () => {
     const r = run(`(() => {
-        const w = Sim.create(gameConfig, 7, undefined, { map: 'village' }), reach = gameConfig.soldiers.patrol.reach;
-        const paths = w.map.soldiers, got = paths.map(p => p.path.map(() => false));
-        for (let i = 0; i < 40 / DT; i++) {
-            Sim.step(w, input(), DT);
-            w.soldiers.forEach((u, k) => paths[k].path.forEach(([x, z], j) => { if (Math.hypot(u.body.x - x, u.body.z - z) < reach + 0.05) got[k][j] = true; }));
+        const w = Sim.create(gameConfig, 7, undefined, { map: 'village', soldiers: false }), K = AI.know(w), P = gameConfig.player;
+        let bad = 0, free = 0;
+        for (let k = 0; k < K.free.length; k += 5) {
+            if (!K.free[k]) continue;
+            free++;
+            const x = K.x0 + ((k % K.nx) + 0.5) * K.c, z = K.z0 + (((k / K.nx) | 0) + 0.5) * K.c;
+            if (Range.overlaps(w.map, x, P.stepHeight + 0.001, z, P.radius, P.height - P.stepHeight - 0.01)) bad++;
         }
-        const inside = w.soldiers.filter(u => Range.overlaps(w.map, u.body.x, u.body.y + 0.01, u.body.z, gameConfig.player.radius - 0.02, 1)).length;
-        return { got, inside, range: Range.build(gameConfig.range).boxes.length, cfg: gameConfig.range.boxes.length };
+        // A soldier sent from the street into the back of a house walks in through its door.
+        const a = aiVillage([{ x: -3, z: 11, yaw: -90, lane: [[-3, 11], [-12.5, 13.5]], stay: true }], { x: 20, z: 38 });
+        for (let i = 0; i < 8 / DT; i++) Sim.step(a.w, input(), DT);
+        const inside = { x: a.us[0].body.x, z: a.us[0].body.z };
+        // A long way: from the west spawn into the shed in the far yard
+        // (through the yard's gate and the shed's door).
+        const far = AI.path(K, -9, 36, 27, -25);
+        let len = 0, x = -9, z = 36;
+        for (const q of far || []) { len += Math.hypot(q.x - x, q.z - z); x = q.x; z = q.z; }
+        const legs = (far || []).every((q, i) => AI.walkable(K, i ? far[i - 1].x : -9, i ? far[i - 1].z : 36, q.x, q.z));
+        // Sight against the bullets' ray cast, on random lines.
+        const rnd = M.rng(5);
+        let differ = 0;
+        for (let i = 0; i < 3000; i++) {
+            const p = { x: -29 + 58 * rnd(), y: 0.3 + 3 * rnd(), z: -39 + 78 * rnd() }, q = { x: -29 + 58 * rnd(), y: 0.3 + 3 * rnd(), z: -39 + 78 * rnd() };
+            const dx = q.x - p.x, dy = q.y - p.y, dz = q.z - p.z, l = Math.hypot(dx, dy, dz);
+            const h = Range.raycast(w.map, p, { x: dx / l, y: dy / l, z: dz / l }, l);
+            if (!!(h && h.box) === AI.clear(K, p, q)) differ++;
+        }
+        return { bad, free, inside, end: far && far[far.length - 1], len, legs, differ, wall: AI.path(K, -9, 36, -10.25, 9.5) };
     })()`);
-    r.got.forEach((g, k) => assert.ok(g.every(Boolean), 'soldier ' + k + ' reached every point: ' + g));
+    assert.ok(r.free > 1000);
+    assert.strictEqual(r.bad, 0, 'a body fits on every free cell');
+    assert.ok(Math.hypot(r.inside.x + 12.5, r.inside.z - 13.5) < 0.5, 'walked into the house: ' + JSON.stringify(r.inside));
+    assert.ok(r.end && Math.hypot(r.end.x - 27, r.end.z + 25) < 0.01, 'a way into the far shed');
+    assert.ok(r.legs && r.len >= Math.hypot(36, 61) && r.len < 130, 'every leg walkable, ' + r.len.toFixed(1) + ' m');
+    assert.strictEqual(r.differ, 0, 'sight agrees with the bullets');
+    assert.ok(r.wall && r.wall.length, 'a point in a wall: the nearest free cell');
+});
+
+test('a soldier sees the player in the open and shoots it down; not through a truck; facing away, not until it hears a shot', () => {
+    const r = run(`(() => {
+        const out = {}, A = gameConfig.ai;
+        out.least = A.notice[0] + 15 * A.notice[1] / A.moving + A.react[0];
+        // In the open, 15 m ahead of it.
+        let a = aiVillage([{ x: -3.6, z: 1, yaw: 180, stay: true }], { x: -3.6, z: 16 }), u = a.us[0];
+        let first = -1, down = -1;
+        for (let i = 0; i < 10 / DT && down < 0; i++) {
+            Sim.step(a.w, input(), DT);
+            if (first < 0 && a.w.events.some(e => e.type === 'shot' && e.actor === u.id)) first = a.w.time;
+            if (!a.w.me.alive) down = a.w.time;
+        }
+        out.open = { first, down, by: a.w.me.lastHit && a.w.me.lastHit.by, id: u.id };
+        // The truck between them (x -0.6..1.9, z 24..30.5, 2.9 m high); then the player steps out.
+        a = aiVillage([{ x: 0.65, z: 20, yaw: 180, stay: true }], { x: 0.65, z: 34 }); u = a.us[0];
+        for (let i = 0; i < 3 / DT; i++) Sim.step(a.w, input(), DT);
+        const k = u.ai.know.get(0);
+        out.truck = { shots: u.stats.shots, known: !!(k && k.spotted) };
+        place(a.w, 6.5, 34, 0, 0);
+        let seen = -1;
+        for (let i = 0; i < 4 / DT && seen < 0; i++) { Sim.step(a.w, input(), DT); if (u.stats.shots) seen = a.w.time - 3; }
+        out.truck.out = seen;
+        // Its back to the player, 12 m off: nothing until the player fires (into the ground).
+        a = aiVillage([{ x: -3.6, z: 4, yaw: 0, stay: true }], { x: -3.6, z: 16, yaw: 180 }); u = a.us[0];
+        for (let i = 0; i < 3 / DT; i++) Sim.step(a.w, input(), DT);
+        out.back = { before: u.stats.shots, known: u.ai.know.size };
+        a.w.player.pitch = -40;
+        Sim.step(a.w, input({ fire: true, firePressed: true }), DT);
+        let back = -1;
+        for (let i = 0; i < 5 / DT && back < 0; i++) { Sim.step(a.w, input(), DT); if (u.stats.shots) back = a.w.time - 3; }
+        out.back.after = back;
+        return out;
+    })()`);
+    assert.ok(r.open.first > r.least && r.open.first < 2, 'first shot after noticing and reacting: ' + r.open.first);
+    assert.ok(r.open.down > 0 && r.open.down < 8 && r.open.by === r.open.id, JSON.stringify(r.open));
+    assert.deepStrictEqual([r.truck.shots, r.truck.known], [0, false], 'nothing seen through the truck');
+    assert.ok(r.truck.out > 0 && r.truck.out < 3, 'seen and shot at once out from behind it: ' + r.truck.out);
+    assert.deepStrictEqual([r.back.before, r.back.known], [0, 0]);
+    assert.ok(r.back.after > 0 && r.back.after < 4, 'turned on the shot it heard: ' + r.back.after);
+});
+
+test('cover: every spot judged hides a soldier from the threat and lets it see the threat from its peek', () => {
+    const r = run(`(() => {
+        const w = Sim.create(gameConfig, 7, undefined, { map: 'village', soldiers: false }), K = AI.know(w), P = gameConfig.player, L = P.lean, CV = gameConfig.ai.cover;
+        const rnd = M.rng(11), kinds = { low: 0, stand: 0, lean: 0 }, bad = [];
+        let judged = 0, tried = 0;
+        for (let n = 0; n < 4000 && judged < 80; n++) {
+            const c = K.cover[Math.floor(rnd() * K.cover.length)];
+            const T = { x: c.x + (rnd() * 2 - 1) * 30, y: P.eye, z: c.z + (rnd() * 2 - 1) * 30 };
+            if (!AI.walkable(K, T.x, T.z, T.x, T.z)) continue;
+            tried++;
+            const j = AI.judge(w, c, T);
+            if (!j) continue;
+            judged++;
+            const at = y => ({ x: c.x, y, z: c.z }), chest = { x: T.x, y: T.y - 0.35, z: T.z };
+            if (!CV.lowY.every(y => blocked(w, T, at(y)))) bad.push(['seen hiding', c, T]);
+            const pk = j.peek, ey = (pk.crouch ? P.crouchEye : P.eye) - (pk.lean ? L.down : 0);
+            const fx = T.x - c.x, fz = T.z - c.z, fl = Math.hypot(fx, fz);
+            const eye = { x: c.x - fz / fl * L.side * pk.lean, y: ey, z: c.z + fx / fl * L.side * pk.lean };
+            if (blocked(w, eye, chest)) bad.push(['blind peeking', c, T, j]);
+            kinds[pk.lean ? 'lean' : pk.crouch ? 'low' : 'stand']++;
+        }
+        // In the open: none.
+        const open = AI.judge(w, { x: -2, z: 18, i: 0 }, { x: -2, y: P.eye, z: 4 });
+        // Behind the sandbags at the west spawn (x -8.5..-5.5, z 33..33.8, 1 m) from down the street.
+        const bags = AI.judge(w, { x: -6, z: 34.3, i: 0 }, { x: -1.5, y: P.eye, z: 4 });
+        return { judged, tried, kinds, bad, open, bags };
+    })()`);
+    assert.ok(r.judged >= 40, r.judged + ' of ' + r.tried);
+    assert.deepStrictEqual(r.bad, []);
+    assert.ok(r.kinds.lean > 0 && r.kinds.low + r.kinds.stand > 0, JSON.stringify(r.kinds));
+    assert.strictEqual(r.open, null);
+    assert.ok(r.bags && r.bags.hide.crouch && r.bags.peek.lean === 0, JSON.stringify(r.bags));
+});
+
+test('a soldier shot in the open takes cover where the player cannot see it hiding, and fights from it', () => {
+    const r = run(`(() => {
+        const a = aiVillage([{ x: -4, z: 30, yaw: 180, stay: true }], { x: -4, z: 10, yaw: 180 }), w = a.w, u = a.us[0], P = gameConfig.player;
+        for (let i = 0; i < 0.5 / DT; i++) Sim.step(w, input(), DT);
+        // The player (kept alive) hits it in the legs.
+        const ev = fireOnce(w, () => {
+            w.me.hp = 100;
+            const p = w.player, eye = Player.eye(p, P), dx = u.body.x - eye.x, dz = u.body.z - eye.z;
+            p.yaw = -Math.atan2(dx, -dz) / M.RAD; p.pitch = Math.atan2(u.body.y + 0.5 - eye.y, Math.hypot(dx, dz)) / M.RAD;
+        });
+        const hit = ev.find(e => e.type === 'hit' && e.target === u.id);
+        let hid = 0, hiddenHiding = 0, peeks = 0;
+        const shots0 = u.stats.shots;
+        for (let i = 0; i < 8 / DT; i++) {
+            w.me.hp = 100;
+            Sim.step(w, input(), DT);
+            const C = u.ai.cover;
+            // Hiding (there and down, if it hides crouched): can the player see its body?
+            if (C && C.phase === 'hide' && Math.hypot(C.x - u.body.x, C.z - u.body.z) < 0.5 && (u.body.crouch > 0.99) === C.hide.crouch && !u.body.lean) {
+                hid++;
+                const eye = Player.eye(w.player, P);
+                if (gameConfig.ai.cover.lowY.every(y => blocked(w, eye, { x: u.body.x, y, z: u.body.z }))) hiddenHiding++;
+            }
+            if (C && C.phase === 'peek') peeks++;
+        }
+        return { hit: !!hit, kill: !!(hit && hit.kill), hid, hiddenHiding, peeks, shots: u.stats.shots - shots0 };
+    })()`);
+    assert.ok(r.hit && !r.kill, 'hit, not killed');
+    assert.ok(r.hid > 30, 'hid behind cover a while: ' + JSON.stringify(r));
+    assert.strictEqual(r.hiddenHiding, r.hid, 'hidden from the player whenever it hid');
+    assert.ok(r.peeks > 0 && r.shots > 0, 'peeked and fired: ' + JSON.stringify(r));
+});
+
+test('the village fights itself: both sides advance, take cover and kill each other, no teammate hit, no one in a wall', () => {
+    const r = run(`(() => {
+        const w = Sim.create(gameConfig, 7, undefined, { map: 'village' });
+        const kills = [0, 0], start = new Map(w.soldiers.map(u => [u.id, { x: u.body.x, z: u.body.z }])), far = new Map(), modes = {};
+        let friendly = 0, inside = 0;
+        for (let i = 0; i < 70 / DT; i++) {
+            Sim.step(w, input(), DT);
+            for (const e of w.events) {
+                if (e.type !== 'hit' || e.kind !== 'soldier') continue;
+                const by = w.units.find(v => v.id === e.by), t = w.units.find(v => v.id === e.target);
+                if (by.team === t.team) friendly++;
+                if (e.kill) kills[by.team]++;
+            }
+            for (const u of w.soldiers) {
+                if (!u.alive) continue;
+                if (Range.overlaps(w.map, u.body.x, u.body.y + 0.01, u.body.z, gameConfig.player.radius - 0.02, 1)) inside++;
+                const s = start.get(u.id);
+                far.set(u.id, Math.max(far.get(u.id) || 0, Math.hypot(u.body.x - s.x, u.body.z - s.z)));
+                modes[u.ai.mode] = true;
+            }
+        }
+        return { kills, friendly, inside, far: [...far.values()], modes: Object.keys(modes).sort() };
+    })()`);
+    assert.ok(r.kills[0] > 0 && r.kills[1] > 0, 'kills on both sides: ' + r.kills);
+    assert.strictEqual(r.friendly, 0);
     assert.strictEqual(r.inside, 0);
+    assert.ok(r.far.every(d => d > 10), 'every soldier went somewhere: ' + r.far.map(d => d.toFixed(0)));
+    assert.deepStrictEqual(r.modes, ['advance', 'cover', 'fight', 'search']);
+});
+
+test('the range soldiers still only walk their paths (no shooting), and the range is built as before', () => {
+    const r = run(`(() => {
+        const w = Sim.create(gameConfig, 7);
+        let shots = 0;
+        for (let i = 0; i < 15 / DT; i++) { Sim.step(w, input(), DT); shots += w.events.filter(e => e.type === 'shot' && e.actor).length; }
+        return { shots, ai: w.soldiers.some(u => u.ai), range: Range.build(gameConfig.range).boxes.length, cfg: gameConfig.range.boxes.length };
+    })()`);
+    assert.strictEqual(r.shots, 0);
+    assert.strictEqual(r.ai, false);
     assert.strictEqual(r.range, r.cfg);
 });

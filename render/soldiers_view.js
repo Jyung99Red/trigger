@@ -2,14 +2,29 @@
 // at the detail the quality preset asks for) and shared, every soldier in
 // the simulation then its own skeleton wearing those meshes, its gun and a
 // BodyAnim, posed from the simulation each frame. Until both sides are
-// built and their shaders compiled the soldiers are not drawn.
+// built and their shaders compiled the soldiers are not drawn. Each soldier
+// has a muzzle flash of its own (MuzzleFlash, in the world: no light of its
+// own, so the world's shaders keep their light count), kept by id.
 const SoldiersView = (() => {
     // o: { res (1 full detail, 2 half, ...), wait (a promise the work on
     // the page waits for, the workers starting at once), warm (objects =>
-    // a promise: compile their shaders in the background) }
+    // a promise: compile their shaders in the background), flash (the
+    // muzzle flash's options, MuzzleFlash.create) }
     function create(scene, cfg, o = {}) {
-        const S = cfg.soldiers, made = {}, units = new Map(), gunCache = {};
-        let building = null, res = o.res || 2, pool = null, live = !o.warm, warming = false;
+        const S = cfg.soldiers, made = {}, units = new Map(), gunCache = {}, flashes = new Map();
+        let building = null, res = o.res || 2, pool = null, live = !o.warm, warming = false, glow = 1;
+        const flashRoot = new THREE.Group(); scene.add(flashRoot);
+        function flashOf(id) {
+            let f = flashes.get(id);
+            if (!f) {
+                const g = new THREE.Group(); flashRoot.add(g);
+                f = MuzzleFlash.create(g, o.flash);
+                g.remove(f.light);
+                f.glowBoost = glow; f.group = g;
+                flashes.set(id, f);
+            }
+            return f;
+        }
 
         // The page's own query (a cache-buster) on the worker's scripts.
         const src = p => { const s = document.querySelector('script[src*="humanoid.js"]'); return p + (s ? new URL(s.src).search : ''); };
@@ -47,7 +62,7 @@ const SoldiersView = (() => {
             rig.root.visible = live;
             scene.add(rig.root);
             const anim = BodyAnim.create(rig, c.sk, S.anim);
-            const v = { u, rig, anim, gunId: null, hitT: -1, seenAlive: u.alive };
+            const v = { u, rig, anim, gunId: null, muzzle: null, flash: flashOf(u.id), hitT: -1, seenAlive: u.alive };
             units.set(u.id, v);
             return v;
         }
@@ -55,11 +70,13 @@ const SoldiersView = (() => {
             const v = units.get(id);
             if (!v) return;
             scene.remove(v.rig.root);
+            v.flash.update(0, null);
             units.delete(id);
         }
 
-        // Pose every soldier for the frame.
-        function update(world, dt) {
+        // Pose every soldier for the frame (camera: the world's, which the
+        // flashes face).
+        function update(world, dt, camera) {
             const seen = new Set();
             for (const u of world.soldiers) {
                 seen.add(u.id);
@@ -68,7 +85,10 @@ const SoldiersView = (() => {
                 if (u.alive && !v.seenAlive) v.anim.reset();
                 v.seenAlive = u.alive;
                 const p = u.body, A = u.arsenal, slot = A.slots[A.cur];
-                if (v.gunId !== slot.id) { v.anim.setGun(gunFor(slot.def.kind, slot.parts)); v.gunId = slot.id; }
+                if (v.gunId !== slot.id) {
+                    const g = gunFor(slot.def.kind, slot.parts);
+                    v.anim.setGun(g); v.gunId = slot.id; v.muzzle = g.getObjectByName('muzzle') || null;
+                }
                 // A hit since last frame: a flinch away from the bullet.
                 if (u.lastHit && u.lastHit.t !== v.hitT) {
                     v.hitT = u.lastHit.t;
@@ -81,12 +101,13 @@ const SoldiersView = (() => {
                     alive: u.alive, dead: u.deadT, fall: u.lastHit && u.lastHit.dir,
                     reload, magOut: act.marks && act.marks.magOut, magIn: act.marks && act.marks.magIn
                 });
+                v.flash.update(dt, live && u.alive ? v.muzzle : null, camera, null);
             }
             for (const id of [...units.keys()]) if (!seen.has(id)) remove(id);
             // All in, guns in hand: compile them, hidden, then show them.
             if (!live && !warming && units.size && Characters.SIDES.every(s => made[s])) {
                 warming = true;
-                const roots = [...units.values()].map(v => v.rig.root);
+                const roots = [...units.values()].map(v => v.rig.root).concat(flashRoot);
                 o.warm(roots).catch(e => console.error('soldiers warm', e)).then(() => {
                     live = true;
                     for (const v of units.values()) v.rig.root.visible = true;
@@ -100,12 +121,25 @@ const SoldiersView = (() => {
             if (!v) return;
             if (e.type === 'shot') v.anim.fire();
         }
+        // Soldier `id` fired: its flash as `look` (scaled by `size`); where
+        // its muzzle is and the way it points ({ pos, dir }, world), or null
+        // if it is not drawn.
+        const mPos = new THREE.Vector3(), mQ = new THREE.Quaternion(), mDir = new THREE.Vector3();
+        function shot(id, look, size = 1) {
+            const v = units.get(id);
+            if (!v || !live || !v.muzzle) return null;
+            v.flash.fire(size === 1 ? look : { ...look, size: (look.size || 0.2) * size, length: (look.length || 0.25) * size, width: (look.width || 0.08) * size }, 0);
+            v.muzzle.getWorldPosition(mPos); v.muzzle.getWorldQuaternion(mQ);
+            return { pos: mPos, dir: mDir.set(0, 0, -1).applyQuaternion(mQ) };
+        }
 
         // Every soldier taken away (another map: its ids start again).
         function reset() { for (const id of [...units.keys()]) remove(id); }
 
         return {
-            build, update, event, reset,
+            build, update, event, shot, reset,
+            // The flashes' glow, x this (more with no bloom).
+            set flashGlow(k) { glow = k; for (const f of flashes.values()) f.glowBoost = k; },
             get ready() { return live && Characters.SIDES.every(s => made[s]); },
             get units() { return units; },
             stats

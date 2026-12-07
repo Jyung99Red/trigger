@@ -361,7 +361,7 @@ const Weapons = (() => {
         const sp = spread(world), ang = rnd() * Math.PI * 2, rad = sp * Math.sqrt(rnd());
         const yaw = p.yaw + A.sway.y + Math.cos(ang) * rad, pitch = p.pitch + A.sway.p + Math.sin(ang) * rad;
         const origin = Player.eye(p, world.cfg.player);
-        const ev = { type: 'shot', weapon: w.id, kind: def.kind, n: S.n, ads: adsEase(world), empty: w.mag === 0, end: null, hit: false };
+        const ev = { type: 'shot', weapon: w.id, kind: def.kind, n: S.n, ads: adsEase(world), empty: w.mag === 0, from: origin, end: null, hit: false };
         const every = def.tracerEvery;
         ev.tracer = every > 0 && S.n % every === every - 1;
         world.events.push(ev);

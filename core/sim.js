@@ -47,8 +47,10 @@ const Sim = (() => {
             if (o.soldiers !== false)
                 for (const r of map.soldiers) {
                     const [x, z] = r.path[0];
-                    Soldiers.create(world, { side: r.side, spawn: { x, z, yaw: r.side === 'west' ? 0 : 180 }, brain: Soldiers.patrol(r.path) });
+                    Soldiers.create(world, { side: r.side, spawn: { x, z, yaw: r.side === 'west' ? 0 : 180 }, spawns: map.spawns[r.side], brain: AI.brain(r.path) });
                 }
+            // The map as the soldiers know it, built now rather than on their first step.
+            AI.know(world);
         }
         // The unit the world itself is the view of: the player's shots carry it as `by`.
         world.actor = world.me;
@@ -68,6 +70,8 @@ const Sim = (() => {
         for (const u of world.units) Soldiers.step(world, u, dt, u === world.me ? input : null);
         Soldiers.separate(world, dt);
         resolveShots(world);
+        // The soldiers' minds hear this step's shots and steps.
+        AI.listen(world);
         Targets.step(world, dt);
     }
 
@@ -78,12 +82,13 @@ const Sim = (() => {
     // both sides (the exit an impact with exit: true). A bullet passes the
     // soldier who fired it (shot.by: the player's is world.me) and stops at
     // a teammate of the shooter's, doing no harm (an impact with look
-    // 'cloth', no hit).
+    // 'cloth', no hit). An impact carries `by` (the shooter's id, 0 the
+    // player) and `from`, where the bullet started; `dist` is from there.
     const ZONE_RANK = { head: 3, body: 2, limb: 1, steel: 0 };
     function resolveShots(world) {
         const maxR = world.cfg.sim.maxRange, blows = new Map();
         for (const s of world.shots) {
-            const d = s.dir, pen = s.def.pen, passed = new Set(), by = s.by || null;
+            const d = s.dir, pen = s.def.pen, passed = new Set(), by = s.by || null, byId = by ? by.id : 0;
             let o = s.origin, gone = 0, keep = 1;
             for (let n = 0; ; n++) {
                 const left = maxR - gone;
@@ -106,7 +111,7 @@ const Sim = (() => {
                 const friend = !!(target && by && target.kind === 'soldier' && !Soldiers.foes(by, target));
                 const mat = target ? target.kind : best.mat, look = friend ? 'cloth' : target ? undefined : best.look, id = target ? target.id : -1;
                 if (!s.pellet) s.ev.end = point;
-                world.events.push({ type: 'impact', point, normal: { x: best.nx, y: best.ny, z: best.nz }, dist, mat, look, target: id, zone, quiet: !!s.pellet });
+                world.events.push({ type: 'impact', point, normal: { x: best.nx, y: best.ny, z: best.nz }, dist, mat, look, target: id, zone, quiet: !!s.pellet, by: byId, from: s.origin });
                 if (friend) break;
                 if (target) s.ev.hit = true;
                 if (target) {
@@ -123,7 +128,7 @@ const Sim = (() => {
                 if (!x) break;
                 const at = x.t + 1e-4;
                 world.events.push({ type: 'impact', point: { x: o.x + d.x * x.t, y: o.y + d.y * x.t, z: o.z + d.z * x.t }, normal: x.n,
-                    dist: gone + x.t, mat, look, target: id, zone: '', quiet: !!s.pellet, exit: true });
+                    dist: gone + x.t, mat, look, target: id, zone: '', quiet: !!s.pellet, exit: true, by: byId, from: s.origin });
                 if (target) passed.add(target);
                 keep *= x.keep; gone += at;
                 o = { x: o.x + d.x * at, y: o.y + d.y * at, z: o.z + d.z * at };

@@ -2,11 +2,12 @@
 // floating damage numbers, ammo and weapon slots, reload bar, scope
 // overlay, breath meter, range statistics and the drill timer; the
 // player's health, red at the screen's edges and arcs toward where hits
-// came from (gameConfig.hurt), and the overlay while down.
+// came from (gameConfig.hurt), and the overlay while down; the kill feed
+// (gameConfig.feed).
 const Hud = (() => {
     const $ = id => document.getElementById(id);
     let el = {}, dmgPool = [], dmgIdx = 0, hitT = 0, hitKind = '', lastKey = '', hurtA = 0, hpKey = '';
-    const dirs = [];
+    const dirs = [], feed = [];
     const MODE = { auto: '全自动', semi: '半自动', bolt: '栓动', pump: '泵动' };
 
     function init() {
@@ -17,7 +18,7 @@ const Hud = (() => {
             reload: $('reload-bar'), reloadFill: $('reload-fill'), hint: $('hint'), prompt: $('prompt'),
             stats: $('stats'), drill: $('drill'), fps: $('fps'), dmg: $('dmg-layer'),
             hurt: $('hurt'), dirs: $('dirs'), health: $('health'), hpFill: $('hp-fill'), hpNum: $('hp-num'),
-            down: $('down'), downBy: $('down-by'), downT: $('down-t')
+            down: $('down'), downBy: $('down-by'), downT: $('down-t'), feed: $('feed')
         };
         for (let i = 0; i < 6; i++) {
             const d = document.createElement('i'); el.dirs.appendChild(d);
@@ -52,6 +53,21 @@ const Hud = (() => {
         if (!from) return;
         const d = dirs.reduce((m, q) => q.t < m.t ? q : m);
         d.t = gameConfig.hurt.arrow; d.x = from.x; d.z = from.z;
+    }
+
+    // A kill for the feed: by and to { name, rel: 'me' | 'friend' | 'foe' },
+    // gun (its short name), head (a headshot). Newest at the bottom.
+    function kill(by, gun, to, head) {
+        const F = gameConfig.feed, d = document.createElement('div');
+        const who = w => { const s = document.createElement('span'); s.className = w.rel; s.textContent = w.name; return s; };
+        d.appendChild(who(by));
+        if (gun) { const g = document.createElement('span'); g.className = 'gun'; g.textContent = gun; d.appendChild(g); }
+        d.appendChild(who(to));
+        if (head) { const h = document.createElement('span'); h.className = 'hs'; h.textContent = '爆头'; d.appendChild(h); }
+        if (by.rel === 'me' || to.rel === 'me') d.className = 'mine';
+        el.feed.appendChild(d);
+        feed.push({ d, t: F.time });
+        while (feed.length > F.max) feed.shift().d.remove();
     }
 
     // s: everything to show this frame (see App).
@@ -135,9 +151,17 @@ const Hud = (() => {
             el.downT.textContent = Math.max(1, Math.ceil(me.respawnIn)) + ' 秒后复活';
         }
 
+        const F = gameConfig.feed;
+        for (let i = feed.length - 1; i >= 0; i--) {
+            const f = feed[i];
+            f.t -= dt;
+            if (f.t <= 0) { f.d.remove(); feed.splice(i, 1); continue; }
+            f.d.style.opacity = Math.min(1, f.t / F.fade).toFixed(2);
+        }
+
         el.fps.textContent = s.fps ? `${s.fps} fps${s.raw ? ' · 原始输入' : ''}` : '';
     }
 
     function show(on) { el.hud.hidden = !on; }
-    return { init, update, hitmarker, damage, hurt, show };
+    return { init, update, hitmarker, damage, hurt, kill, show };
 })();

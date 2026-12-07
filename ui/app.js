@@ -39,7 +39,8 @@ const App = (() => {
         soldiers = SoldiersView.create(view.scene, cfg, {
             res: cfg.soldiers.res[Settings.get('quality')] || cfg.soldiers.res.medium,
             wait: new Promise(r => { firstFrame = r; }),
-            warm: objs => post.compileFor(objs, view.scene, view.camera)
+            warm: objs => post.compileFor(objs, view.scene, view.camera),
+            flash: G.fx.flash
         });
         soldiers.build().catch(e => console.error('soldiers', e));
         await step('正在准备特效和枪械…');
@@ -114,7 +115,7 @@ const App = (() => {
             bloom: Q.bloom ? G.bloom : null
         });
         // With no bloom the muzzle flash's own glow stands in for it.
-        vm.flashGlow = Q.bloom ? 1 : G.fx.flash.glowNoBloom;
+        vm.flashGlow = soldiers.flashGlow = Q.bloom ? 1 : G.fx.flash.glowNoBloom;
         resize();
     }
 
@@ -242,7 +243,7 @@ const App = (() => {
         else post.blend(downT < 0 ? 0 : M.smooth(0, 1, downT / HD.grey), HD.look);
         view.camera.updateMatrixWorld();
         view.update(world, dt);
-        soldiers.update(world, dt);
+        soldiers.update(world, dt, view.camera);
         // Indoors the gun's sun gives way to the lamps overhead, and the
         // sounds' outdoor tails to the room's reverb.
         const G = cfg.graphics, k = view.indoor, K = G.indoor.gunKey;
@@ -302,6 +303,19 @@ const App = (() => {
         const dist = h.from ? Math.round(Math.hypot(h.from.x - me.body.x, h.from.z - me.body.z)) : 0;
         return ['被' + (by ? SIDE[by.side] : '流弹') + '击倒', gun ? gun.name : '', dist ? dist + ' 米' : '', h.zone === 'head' ? '爆头' : ''].filter(Boolean).join(' · ');
     }
+    // A soldier killed, for the feed: the player is 你, the others by side
+    // and number (西方 1 ..), coloured by whose side they are on.
+    const SIDE_SHORT = { west: '西方', east: '东方' };
+    function nameOf(u) {
+        if (!u) return { name: '?', rel: 'foe' };
+        if (u === world.me) return { name: '你', rel: 'me' };
+        const n = world.soldiers.filter(q => q.side === u.side).indexOf(u) + 1;
+        return { name: SIDE_SHORT[u.side] + ' ' + n, rel: Soldiers.foes(u, world.me) ? 'foe' : 'friend' };
+    }
+    function feedKill(e) {
+        const by = world.units.find(u => u.id === e.by), to = world.units.find(u => u.id === e.target), gun = cfg.weapons[e.weapon];
+        Hud.kill(nameOf(by), gun ? gun.name.split(' ')[0] : '', nameOf(to), !!e.head);
+    }
     // A hit taken (e.target is the player): red at the edges, an arc toward
     // where it came from, a thump; a kill ends aiming and the bench.
     function hurt(e) {
@@ -310,14 +324,60 @@ const App = (() => {
         Sfx.hurt(e.kill ? 1 : Math.min(1, e.damage / 50));
         if (e.kill) { Input.clearAds(); if (bench && bench.open) closeBench(); }
     }
-    // A soldier's shot, heard from where it stands: quieter with distance,
-    // later by the speed of sound.
-    function farShot(e) {
+    // A soldier's shot: heard from where it stands (quieter with distance,
+    // a teammate's quieter still, later by the speed of sound); its flash, smoke and tracer from its
+    // muzzle as drawn, the flash lighting the world when near (the player's
+    // own shot's light first).
+    let ownFlashT = -1e9;
+    function soldierShot(e) {
         const u = world.units.find(v => v.id === e.actor);
         if (!u) return;
-        const def = Weapons.defOf(u.view, e.weapon), p = world.player, HC = cfg.hurt;
+        const def = Weapons.defOf(u.view, e.weapon), p = world.player, HC = cfg.hurt, G = cfg.graphics;
         const d = Math.hypot(u.body.x - p.x, u.body.y - p.y, u.body.z - p.z);
-        if (def.shot) Sfx.play(def.shot, { room: 'shot', db: -HC.quiet * Math.log2(Math.max(1, d / HC.near)), delay: d / 343 });
+        const db = -HC.quiet * Math.log2(Math.max(1, d / HC.near)) - (Soldiers.foes(u, world.me) ? 0 : HC.friend);
+        if (def.shot) Sfx.play(def.shot, { room: 'shot', db, delay: d / 343 });
+        nearMiss(e);
+        const look = def.flash || {}, m = soldiers.shot(e.actor, look, G.fx.soldierFlash.size);
+        if (e.tracer && e.end) fx.tracer(m ? m.pos : e.from, e.end);
+        if (!m) return;
+        if (look.smoke) fx.smoke(m.pos, m.dir, look.smoke);
+        if (d < G.fx.soldierFlash.light && world.time - ownFlashT > G.fx.flash.light.time) view.flash(m.pos, look.light === undefined ? 1 : look.light);
+    }
+    // A soldier's bullet that went by the player's head (within
+    // audio.whiz.near, past it: not stopping short of it, not in it): its
+    // whiz, from the side it passed on, as it gets there.
+    function nearMiss(e) {
+        const W = cfg.audio.whiz, a = e.from, b = e.end;
+        if (!a || !b || !world.me.alive) return;
+        const P = Player.eye(world.player, cfg.player), p = world.player;
+        const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, L2 = dx * dx + dy * dy + dz * dz;
+        if (L2 < 1e-6) return;
+        const u = ((P.x - a.x) * dx + (P.y - a.y) * dy + (P.z - a.z) * dz) / L2;
+        if (u <= 0 || u >= 1) return;
+        // It ended in the player (a hit, felt instead).
+        if (Math.abs(b.x - p.x) < 0.5 && Math.abs(b.z - p.z) < 0.5 && b.y > p.y - 0.1 && b.y < P.y + 0.4) return;
+        const cx = a.x + dx * u - P.x, cy = a.y + dy * u - P.y, cz = a.z + dz * u - P.z, d = Math.hypot(cx, cy, cz);
+        if (d > W.near) return;
+        const y = p.yaw * D2R, side = d > 0.05 ? (cx * Math.cos(y) - cz * Math.sin(y)) / d : 0;
+        Sfx.whiz(d, side, u * Math.sqrt(L2) / W.speed);
+    }
+    // Another's bullet striking far m from the player's head: its snap,
+    // from the side it struck on.
+    function snapNear(e, far) {
+        if (!world.me.alive || far > cfg.audio.impact.snap.near) return;
+        const eye = view.camera.position, dx = e.point.x - eye.x, dz = e.point.z - eye.z, h = Math.hypot(dx, dz);
+        const y = world.player.yaw * D2R, side = h > 0.1 ? (dx * Math.cos(y) - dz * Math.sin(y)) / h : 0;
+        Sfx.snap(far, side);
+    }
+    // A soldier's footstep, quieter with distance, from its side.
+    function soldierStep(e) {
+        const u = world.units.find(v => v.id === e.actor), S = cfg.audio.steps;
+        if (!u) return;
+        const eye = view.camera.position, dx = u.body.x - eye.x, dz = u.body.z - eye.z, d = Math.hypot(dx, dz);
+        if (d > S.far) return;
+        // The camera's right on the ground, from its yaw.
+        const y = world.player.yaw * D2R, side = d > 0.1 ? (dx * Math.cos(y) - dz * Math.sin(y)) / d : 0;
+        Sfx.step(e.sprint, { db: S.db - S.fall * Math.log2(Math.max(1, d / S.near)), pan: side * S.pan });
     }
 
     // Sideways speed relative to the view, -1..1 (for the strafe lean).
@@ -338,9 +398,9 @@ const App = (() => {
             if (def.cycleFoley) for (const c of def.cycleFoley) names.push(c[2]);
         }
         for (const k in cfg.inspect.foley) for (const c of cfg.inspect.foley[k]) names.push(c[2]);
-        names.push('hitBody', 'hitHead', 'hitKill', 'steelRing', 'impactFlesh', 'impactDummy', 'impactBoard', 'impactWood', 'impactConcrete', 'impactDirt', 'impactSoft');
+        names.push('hitBody', 'hitHead', 'hitKill', 'whiz', 'steelRing', 'impactFlesh', 'impactDummy', 'impactBoard', 'impactWood', 'impactConcrete', 'impactDirt', 'impactSoft', 'impactMetal', 'impactSnap');
         const A = cfg.audio;
-        Sfx.preload(names, { level: A.synthLevel, takes: A.takes, pitch: A.pitch, room: A.room, hit: A.hit, impact: A.impact });
+        Sfx.preload(names, { level: A.synthLevel, takes: A.takes, pitch: A.pitch, room: A.room, hit: A.hit, impact: A.impact, whiz: A.whiz });
     }
 
     // Foley (game_config.js): cues [anchor, seconds from it, sound, dB] on
@@ -392,8 +452,14 @@ const App = (() => {
     function handleEvents(events) {
         const eye = Player.eye(world.player, cfg.player);
         for (const e of events) {
-            // A soldier's own doings are its body's to show (and its shots heard).
-            if (e.actor) { soldiers.event(e); if (e.type === 'shot') farShot(e); continue; }
+            // A soldier's own doings are its body's to show (its shots and
+            // steps heard).
+            if (e.actor) {
+                soldiers.event(e);
+                if (e.type === 'shot') soldierShot(e);
+                else if (e.type === 'step') soldierStep(e);
+                continue;
+            }
             switch (e.type) {
                 case 'shot': {
                     // As fitted: a suppressor has its own shot and hardly any flash.
@@ -406,16 +472,28 @@ const App = (() => {
                     const m = vm.muzzleNdc();
                     tmpV.set(m.x, m.y, 0.5).unproject(view.camera).sub(view.camera.position).normalize();
                     view.flash(tmpV2.copy(view.camera.position).addScaledVector(tmpV, cfg.graphics.fx.smoke.at), look.light === undefined ? 1 : look.light);
+                    ownFlashT = world.time;
                     if (look.smoke) smokeQueue.push(look.smoke);
                     if (e.tracer && e.end) tracerQueue.push(e.end);
                     break;
                 }
-                case 'impact':
-                    fx.impact(e, eye);
-                    // A plate rings from its hit (once a blow, pellets and all).
-                    if (!e.quiet && !e.exit && e.mat !== 'steel' && e.mat !== 'start') Sfx.impact(e.mat, e.dist, e.look);
+                case 'impact': {
+                    // On the player itself: its hurt cue says it.
+                    if (e.mat === 'soldier' && e.target === world.me.id) break;
+                    // A soldier's bullet: thrown off its way, sized and
+                    // heard by how far it is from the player.
+                    const far = e.by ? Math.hypot(e.point.x - eye.x, e.point.y - eye.y, e.point.z - eye.z) : e.dist;
+                    fx.impact(e.by ? { ...e, dist: far } : e, e.from || eye);
+                    // A plate rings from its hit (once a blow, pellets and all);
+                    // steel that is not a target (a car) is struck like the rest.
+                    const plate = (e.mat === 'steel' || e.mat === 'start') && e.target >= 0;
+                    if (!e.quiet && !e.exit && !plate) Sfx.impact(e.mat, far, e.look);
+                    // Another's bullet striking close by: a sharp snap.
+                    if (e.by && !e.exit && cfg.audio.impact.snap.mats.includes(e.mat) && !plate) snapNear(e, far);
                     break;
+                }
                 case 'hit':
+                    if (e.kind === 'soldier' && e.kill) feedKill(e);
                     if (e.kind === 'soldier' && e.target === world.me.id) { hurt(e); break; }
                     if (e.kind === 'steel' || e.kind === 'start') {
                         const tg = world.targets[e.target];

@@ -141,8 +141,9 @@ const Sfx = (() => {
     }
     // room: the sound's kind for the room's sends (audio.room.send); rate:
     // played that much faster (higher); lp: through a lowpass at that many
-    // Hz (a sound from far off, the air taking its highs).
-    function play(name, { db = 0, delay = 0, room = 'foley', rate = 1, lp = 0 } = {}) {
+    // Hz (a sound from far off, the air taking its highs); pan: -1 left ..
+    // 1 right (the dry sound only).
+    function play(name, { db = 0, delay = 0, room = 'foley', rate = 1, lp = 0, pan = 0 } = {}) {
         if (!ready() || !SfxSynth.has(name)) return;
         const list = takes[name] && takes[name].length ? takes[name] : renderTake(name);
         const take = list[Math.floor(Math.random() * list.length)], t = ctx.currentTime + 0.003 + Math.max(0, delay);
@@ -156,7 +157,9 @@ const Sfx = (() => {
         const src = ctx.createBufferSource();
         src.buffer = take.dry; src.playbackRate.value = r;
         const g = ctx.createGain(); g.gain.value = vol;
-        into(src, g); g.connect(master);
+        into(src, g);
+        if (pan && ctx.createStereoPanner) { const p = ctx.createStereoPanner(); p.pan.value = M.clamp(pan, -1, 1); g.connect(p); p.connect(master); }
+        else g.connect(master);
         send(g, room);
         src.start(t);
         // The outdoor tail, unless all the way indoors.
@@ -317,9 +320,12 @@ const Sfx = (() => {
         noise(d, t, on ? 0.12 : 0.1, { type: 'lowpass', freq: on ? 1300 : 900, gain: 0.35, attack: 0.03 });
         if (on) clack(d, t + 0.07, 3600, 0.06, 0.012);
     }
-    function step(sprint) {
+    // A footstep, the player's own; another's (pan given, -1 left .. 1
+    // right): `db` quieter, in the world.
+    function step(sprint, { db = 0, pan = null } = {}) {
         if (!ready()) return;
-        const t = ctx.currentTime, d = out(sprint ? 0.32 : 0.22, { pan: (Math.random() - 0.5) * 0.2, room: 'foley' });
+        const own = pan === null, g = Math.pow(10, db / 20);
+        const t = ctx.currentTime, d = out((sprint ? 0.32 : 0.22) * g, { pan: own ? (Math.random() - 0.5) * 0.2 : pan, room: own ? 'foley' : 'world' });
         noise(d, t, sprint ? 0.09 : 0.07, { type: 'lowpass', freq: 600 + Math.random() * 300, gain: 0.8 });
         noise(d, t, 0.03, { freq: 2600 + Math.random() * 900, q: 2, gain: 0.18 });
         if (sprint) clack(d, t + 0.02, 3800, 0.04, 0.015);
@@ -364,8 +370,9 @@ const Sfx = (() => {
     // The sound of the bullet arriving, heard after dist / speed of sound,
     // quieter (audio.impact.fall dB a doubling of distance past `near` m) and
     // duller (lowpass) farther off. mat: what it struck; look: its surface
-    // (the indoor range's acoustic ceiling and baffles are soft).
-    const IMPACT = { soldier: 'impactFlesh', dummy: 'impactDummy', popup: 'impactBoard', wood: 'impactWood', concrete: 'impactConcrete', dirt: 'impactDirt' };
+    // (the indoor range's acoustic ceiling and baffles are soft). Steel
+    // here is sheet metal (a car); a target plate rings instead (steel).
+    const IMPACT = { soldier: 'impactFlesh', dummy: 'impactDummy', popup: 'impactBoard', wood: 'impactWood', concrete: 'impactConcrete', dirt: 'impactDirt', steel: 'impactMetal' };
     const farDb = (dist, I) => -I.fall * Math.log2(Math.max(1, dist / I.near));
     const farLp = (dist, I) => I.air / (1 + dist / I.airDist);
     function impact(mat, dist, look) {
@@ -374,6 +381,20 @@ const Sfx = (() => {
         if (!I || dist > I.far) return;
         const name = look === 'ceiling' || look === 'baffle' ? 'impactSoft' : IMPACT[mat] || 'impactDirt';
         play(name, { db: I.db + farDb(dist, I), delay: dist / SPEED_OF_SOUND, room: 'world', lp: farLp(dist, I) });
+    }
+    // Another's bullet striking d m from the head, on side `pan` (-1 left
+    // .. 1 right): the sharp snap over the impact's own sound (audio.impact.snap).
+    function snap(d, pan) {
+        const S = syn.impact && syn.impact.snap;
+        if (!ready() || !S || d > S.near) return;
+        play('impactSnap', { db: S.db - S.fall * Math.log2(Math.max(1, d / S.close)), pan: pan * S.pan, delay: d / SPEED_OF_SOUND, room: 'world' });
+    }
+    // A bullet going by d m from the head, on side `pan` (-1 left .. 1
+    // right), heard `delay` s from now (audio.whiz).
+    function whiz(d, pan, delay = 0) {
+        const W = syn.whiz;
+        if (!W) return;
+        play('whiz', { db: W.db - 20 * Math.log10(Math.max(1, d / W.close)), pan: pan * W.pan, delay, room: 'world' });
     }
     // A steel plate struck: its ring, lower for a bigger plate (size, its
     // half width; the rendered ring is a 0.25 m one), louder for a heavier
@@ -400,5 +421,5 @@ const Sfx = (() => {
     }
     function ui() { beep(1400, 0.04, 0); }
 
-    return { get state() { return ctx ? ctx.state : 'none'; }, get room() { return roomK; }, unlock, setVolume, setRoom, preload, play, gun, dry, pump, shellIn, magOut, magIn, bolt, cycleBack, cycleFwd, holster, draw, ads, step, jump, land, breath, hitmark, hurt, impact, steel, popup, beep, ui };
+    return { get state() { return ctx ? ctx.state : 'none'; }, get room() { return roomK; }, unlock, setVolume, setRoom, preload, play, gun, dry, pump, shellIn, magOut, magIn, bolt, cycleBack, cycleFwd, holster, draw, ads, step, jump, land, breath, hitmark, hurt, impact, snap, whiz, steel, popup, beep, ui };
 })();

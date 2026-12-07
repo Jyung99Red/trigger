@@ -139,3 +139,60 @@ test('body: killed, it ends lying along the bullet', async () => {
     assert.ok(head.y < 0.4 && hips.y < 0.4, 'down: head ' + head.y + ' hips ' + hips.y);
     assert.ok(head.z < hips.z - 0.4, 'head the way the bullet went');
 });
+
+test('body: killed mid-stride, its feet draw in as the knees give, then stay put as it falls and lies there, none in the ground', async () => {
+    const { pose, W, rig } = await bodyKit();
+    pose({ vz: -2.5 }, 37);
+    // Feet in the body's own frame (it turns over as it falls).
+    const feet = () => ['Left', 'Right'].map(s => rig.root.worldToLocal(W(s + 'Foot')));
+    // (The first moments: the knees give and the stride closes up.)
+    pose({ vz: -2.5, alive: false, dead: 0.3, fall: { x: 0, z: -1 } }, 45);
+    const at = feet();
+    // Still carrying its last velocity (as a view might pass it), and with none.
+    for (const [o, n] of [[{ vz: -2.5 }, 120], [{ vz: 0 }, 60]]) {
+        pose({ ...o, alive: false, dead: 2, fall: { x: 0, z: -1 } }, n);
+        feet().forEach((f, i) => assert.ok(f.distanceTo(at[i]) < 0.03, 'foot ' + i + ' moved ' + f.distanceTo(at[i]).toFixed(3) + ' m'));
+    }
+    for (const s of ['Left', 'Right']) assert.ok(W(s + 'Foot').y > -0.05, s + ' foot in the ground at ' + W(s + 'Foot').y.toFixed(3));
+});
+
+test('body: leaning, the upper body goes over as one piece (the head in line with the chest) and the head out about as far as the hit zones move', async () => {
+    const { pose, W, rig } = await bodyKit();
+    const tilt = (a, b) => { const d = W(b).sub(W(a)); return Math.atan2(-d.x, d.y) * 180 / Math.PI; };
+    for (const side of [1, -1]) {
+        pose({ lean: side }, 120);
+        const chest = tilt('Hips', 'Spine2'), neck = tilt('Spine2', 'Neck'), head = tilt('Neck', 'Head');
+        // (Leaning right, the body tips toward world +x: the rig faces -z.)
+        assert.ok(-side * chest > 12, 'chest over ' + chest.toFixed(1));
+        assert.ok(Math.abs(neck - chest) < 9 && Math.abs(head - neck) < 9, 'chest ' + chest.toFixed(1) + ' neck ' + neck.toFixed(1) + ' head ' + head.toFixed(1));
+        const out = side * (W('Head').x - rig.root.position.x);
+        assert.ok(out > 0.28 && out < 0.42, 'head out ' + out.toFixed(3));
+    }
+});
+
+test('body: running ahead, the chest leans forward and the shoulders swing against the feet; the head stays on the aim', async () => {
+    const { pose, W, rig } = await bodyKit();
+    const H = new THREE.Quaternion();
+    { const m = new THREE.Matrix4(), f = Humanoid.skeleton().F.Head; m.makeBasis(new THREE.Vector3(...f.x), new THREE.Vector3(...f.y), new THREE.Vector3(...f.z)); H.setFromRotationMatrix(m).invert(); }
+    // The chest's lean forward (the rig faces -z), the head's look.
+    const lean = () => { const d = W('Spine2').sub(W('Hips')); return Math.atan2(-d.z, d.y) * 180 / Math.PI; };
+    const look = () => new THREE.Vector3(0, 0, 1).applyQuaternion(rig.bones.Head.getWorldQuaternion(new THREE.Quaternion()).multiply(H));
+    pose({ ads: 0 });
+    const still = lean(), look0 = look();
+    pose({ ads: 0, vz: -4.8 }, 120);
+    let both = 0, swing = 0, worst = 0, sum = 0, n = 0;
+    for (let i = 0; i < 40; i++) {
+        pose({ ads: 0, vz: -4.8 }, 1);
+        // Right shoulder ahead (smaller z) as the left foot is ahead.
+        const sh = W('RightArm').z - W('LeftArm').z, ft = W('LeftFoot').z - W('RightFoot').z;
+        both += sh * ft; swing = Math.max(swing, Math.abs(sh));
+        worst = Math.max(worst, look().angleTo(look0) * 180 / Math.PI);
+        sum += lean(); n++;
+    }
+    assert.ok(sum / n - still > 5, 'leans forward ' + (sum / n - still).toFixed(1) + ' degrees more');
+    assert.ok(both > 0.3, 'shoulders against the feet: ' + both.toFixed(3));
+    assert.ok(worst < 6, 'head off the aim by ' + worst.toFixed(1) + ' degrees');
+    // Walking backward: no lean forward.
+    pose({ ads: 0, vz: 4 }, 120);
+    assert.ok(lean() - still < 1.5, 'backward leans ' + (lean() - still).toFixed(1));
+});

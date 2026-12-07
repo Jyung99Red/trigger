@@ -59,7 +59,11 @@ const Soldiers = (() => {
     function arm(world, u) {
         const cfg = world.cfg, old = u.arsenal;
         if (old) for (const s of old.slots) u.fitted[s.id] = { ...s.parts };
-        u.body = Player.create(cfg.player, spawnOf(world, u));
+        // Its own random numbers, so the player's spread does not hang on
+        // how many soldiers there are.
+        if (!u.human) u.rand = u.rand || M.rng((world.seed || 1) * 7919 + u.id * 104729);
+        // A soldier first stands up where it was put; later where spawnOf says.
+        u.body = Player.create(cfg.player, u.human || old ? spawnOf(world, u) : u.spawn);
         u.arsenal = Weapons.create({ ...cfg, loadout: u.loadout }, u.fitted, u.human && old ? old.cur : 0);
         if (u.human && old) u.arsenal.prev = old.prev;
         u.stats = u.stats || stats();
@@ -68,9 +72,6 @@ const Soldiers = (() => {
             world.player = u.body; world.arsenal = u.arsenal;
             return;
         }
-        // Its own random numbers, so the player's spread does not hang on
-        // how many soldiers there are.
-        u.rand = u.rand || M.rng((world.seed || 1) * 7919 + u.id * 104729);
         u.view = Object.create(world, {
             player: { value: u.body }, arsenal: { value: u.arsenal }, stats: { value: u.stats },
             events: { value: [] }, actor: { value: u }, rand: { value: u.rand }
@@ -210,6 +211,8 @@ const Soldiers = (() => {
         u.lastHit = { t: world.time, zone, dir: dir ? { x: dir.x, z: dir.z } : null, by: ev.by, weapon: ev.weapon, from: ev.from };
         if (u.hp <= 0) {
             u.hp = 0; u.alive = false; u.deadT = 0;
+            // Down, its body is no longer stepped: it stops where it fell.
+            u.body.vx = u.body.vz = 0; u.body.sprinting = false;
             ev.kill = true;
             st.kills++; st.lastKillDist = dist;
         }
