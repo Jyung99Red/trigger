@@ -6,12 +6,20 @@ const Settings = (() => {
     const listeners = [];
 
     const defaults = () => ({ ...gameConfig.settings, ...(Touch.on ? gameConfig.touch.settings : {}) });
+    // Settings kept before version 2 hold the old defaults for aim and
+    // sprint (hold) as if chosen: they give way to the new ones (toggle) once.
+    const VERSION = 2;
     function load() {
         values = defaults();
-        try { Object.assign(values, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (_) { /* storage blocked */ }
+        try {
+            const kept = JSON.parse(localStorage.getItem(KEY) || '{}') || {};
+            if ((kept._v || 1) < 2) { delete kept.adsMode; delete kept.sprintMode; }
+            delete kept._v;
+            Object.assign(values, kept);
+        } catch (_) { /* storage blocked */ }
         return values;
     }
-    function save() { try { localStorage.setItem(KEY, JSON.stringify(values)); } catch (_) { /* storage blocked */ } }
+    function save() { try { localStorage.setItem(KEY, JSON.stringify({ ...values, _v: VERSION })); } catch (_) { /* storage blocked */ } }
     function get(k) { if (!values) load(); return values[k]; }
     function set(k, v) { if (!values) load(); values[k] = v; save(); for (const f of listeners) f(k, v); }
     function reset() { values = defaults(); save(); for (const k in values) for (const f of listeners) f(k, values[k]); }

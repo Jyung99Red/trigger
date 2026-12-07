@@ -32,7 +32,8 @@ const gameConfig = {
         sens: 2.5,          // x 0.022 degrees per mouse count (Source scale)
         adsSens: 1.0,       // on top of the zoom-matched ADS sensitivity
         fov: 95,            // horizontal at 16:9
-        adsMode: 'hold', sprintMode: 'hold', crouchMode: 'toggle', leanMode: 'hold',
+        // Aim, sprint and crouch toggle by default (the user's, 2026-12-07).
+        adsMode: 'toggle', sprintMode: 'toggle', crouchMode: 'toggle', leanMode: 'hold',
         volume: 0.8, damageNumbers: true, invertY: false,
         quality: 'medium',  // key of graphics.quality
         touchSens: 1.0      // x touch.degPerPx

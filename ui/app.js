@@ -39,7 +39,7 @@ const App = (() => {
         best = Settings.best();
         Hud.init();
         Hud.show(true);
-        Input.init(canvas, { onLockChange, onKey });
+        Input.init(canvas, { onLockChange, onKey, scoped: () => !!Weapons.current(world).def.scope });
         // A touch screen: on-screen controls in place of the pointer lock.
         Touch.init({ onPause: pauseTouch, onBench: () => { if (playing && !bench && nearBench()) openBench(); } });
         Sfx.setVolume(Settings.get('volume'));

@@ -10,7 +10,8 @@ const Input = (() => {
     let adsOn = false, sprintOn = false, crouchOn = false, wheelT = 0;
     // Lean: the side toggled on (toggle mode), or the last of Q / E pressed (held).
     let leanOn = 0, leanLast = 0;
-    let handlers = { onLockChange() {}, onKey() {} };
+    // scoped: whether the gun in hand has a scope (Shift holds breath there).
+    let handlers = { onLockChange() {}, onKey() {}, scoped: () => false };
 
     const locked = () => document.pointerLockElement === canvas;
 
@@ -34,7 +35,7 @@ const Input = (() => {
                 case 'Digit4': edge.slot = 3; break;
                 case 'Digit5': edge.slot = 4; break;
                 case 'Digit6': edge.slot = 5; break;
-                case 'ShiftLeft': case 'ShiftRight': if (Settings.get('sprintMode') === 'toggle') sprintOn = !sprintOn; break;
+                case 'ShiftLeft': case 'ShiftRight': shiftDown(); break;
                 case 'KeyC': if (Settings.get('crouchMode') === 'toggle') crouchOn = !crouchOn; break;
             }
             handlers.onKey(e.code);
@@ -52,7 +53,8 @@ const Input = (() => {
         document.addEventListener('mousedown', e => {
             if (!locked()) return;
             if (e.button === 0) { mouseL = true; edge.firePressed = true; }
-            if (e.button === 2) { mouseR = true; if (Settings.get('adsMode') === 'toggle') adsOn = !adsOn; }
+            // Aiming ends a toggled sprint.
+            if (e.button === 2) { mouseR = true; sprintOn = false; if (Settings.get('adsMode') === 'toggle') adsOn = !adsOn; }
         });
         document.addEventListener('mouseup', e => {
             if (e.button === 0) mouseL = false;
@@ -111,6 +113,13 @@ const Input = (() => {
         return Touch.apply(inp);
     }
     function adsHeld() { return Settings.get('adsMode') === 'toggle' ? adsOn : mouseR; }
+    // Shift: in a scope, hold breath (held, whatever the sprint mode);
+    // otherwise sprint, which lets go of a toggled aim first.
+    function shiftDown() {
+        if (adsHeld() && handlers.scoped()) return;
+        if (adsOn) adsOn = false;
+        if (Settings.get('sprintMode') === 'toggle') sprintOn = !sprintOn;
+    }
     // -1 left, 0, 1 right; holding both, the one pressed last.
     function leanHeld() {
         if (Settings.get('leanMode') === 'toggle') return leanOn;
