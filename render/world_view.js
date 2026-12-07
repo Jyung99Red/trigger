@@ -1,10 +1,13 @@
-// The range drawn with three.js: sky, ground, walls, benches, signs, the
-// targets (posed from the simulation every frame) and the sun's shadows;
-// the indoor range with its lamps, and the mod bench with the stand a gun
-// is shown on (`display`). Inside, the sky light fades down (`indoor`, 0
-// outside to 1 inside, for the view model's light too). Surfaces come
-// from render/materials.js; lighting numbers from gameConfig.graphics.
-// Reads the simulation, never writes it.
+// The world drawn with three.js: sky, sun and its shadows, shared by every
+// map; then the map, built by setMap into a group of its own (thrown away
+// when another map is set): the ground and its patches, the boxes, and for
+// the range its benches, signs, the targets (posed from the simulation
+// every frame), the indoor range with its lamps and the mod bench with the
+// stand a gun is shown on (`display`); the village is drawn by
+// render/village_view.js. Inside the indoor range the sky light fades down
+// (`indoor`, 0 outside to 1 inside, for the view model's light too).
+// Surfaces come from render/materials.js; lighting numbers from
+// gameConfig.graphics. Reads the simulation, never writes it.
 const WorldView = (() => {
     function textSprite(lines, opts = {}) {
         const c = document.createElement('canvas'); c.width = opts.w || 256; c.height = opts.h || 128;
@@ -89,7 +92,6 @@ const WorldView = (() => {
         const sc = sun.shadow.camera;
         // The shadow map's "up" runs downrange, so its long side covers the lanes.
         sc.up.set(0, 0, -1);
-        sc.left = -G.shadow.halfWidth; sc.right = G.shadow.halfWidth; sc.top = G.shadow.ahead; sc.bottom = -G.shadow.behind;
         sc.near = 1; sc.far = 260;
         sun.shadow.bias = G.shadow.bias; sun.shadow.normalBias = G.shadow.normalBias; sun.shadow.radius = G.shadow.radius;
         scene.add(sun, sun.target);
@@ -97,36 +99,123 @@ const WorldView = (() => {
         const FL = G.fx.flash.light, muzzleLight = new THREE.PointLight(FL.color, 0, FL.worldRange, 2);
         scene.add(muzzleLight);
         let lightAge = 1e9, lightFresh = false, lightK = 0;
+        const benchEnv = studioEnv(renderer, G.indoor.benchEnv);
 
-        const mats = Materials.world();
-        const T = mats.tile;
+        // What one map draws, in its own group, built by setMap and thrown
+        // away on the next: { group, targets, display (the mod bench's
+        // stand, the range only), hall (its config, for `indoor`) }.
+        // `surfaces`: the meshes bullets can mark, refilled in place (the
+        // effects hold this array).
+        const surfaces = [];
+        let built = null;
+        function setMap(world) {
+            if (built) { scene.remove(built.group); dispose(built.group); }
+            surfaces.length = 0;
+            const group = new THREE.Group(), mc = world.cfg[world.mapId];
+            scene.add(group);
+            built = { group, targets: [], display: null, hall: null };
+            const S = { ...G.shadow, ...mc.shadow };
+            sc.left = -S.halfWidth; sc.right = S.halfWidth; sc.top = S.ahead; sc.bottom = -S.behind;
+            sc.updateProjectionMatrix();
+            const village = world.mapId === 'village', W = Materials.world();
+            const mats = village ? { ...W, ...Materials.village(), tile: { ...W.tile, ...Materials.village().tile } } : W, T = mats.tile;
 
-        // Ground and its patches, such as the firing-line pad (range.ground;
-        // UVs in metres / tile). `surfaces`: the meshes bullets can mark.
-        const ground = new THREE.Mesh(Procgen.scaleUv(new THREE.PlaneGeometry(600, 800), 600 / T.ground, 800 / T.ground), mats.ground);
-        ground.rotation.x = -Math.PI / 2; ground.position.z = -150; ground.receiveShadow = true; scene.add(ground);
-        const surfaces = [ground];
-        for (const g of world.cfg.range.ground || []) {
-            const w = g.x[1] - g.x[0], d = g.z[1] - g.z[0], look = mats[g.look] ? g.look : g.mat;
-            const pad = new THREE.Mesh(Procgen.scaleUv(new THREE.PlaneGeometry(w, d), w / (T[look] || 1), d / (T[look] || 1)), mats[look] || mats.concrete);
-            pad.rotation.x = -Math.PI / 2; pad.position.set((g.x[0] + g.x[1]) / 2, 0.004, (g.z[0] + g.z[1]) / 2); pad.receiveShadow = true;
-            scene.add(pad); surfaces.push(pad);
+            // Ground and its patches, such as the firing-line pad (UVs in
+            // metres / tile); a later patch drawn over an earlier one.
+            const [pw, pd, pz] = mc.scenery ? [mc.scenery.plane, mc.scenery.plane, 0] : [600, 800, -150];
+            const ground = new THREE.Mesh(Procgen.scaleUv(new THREE.PlaneGeometry(pw, pd), pw / T.ground, pd / T.ground), mats.ground);
+            ground.rotation.x = -Math.PI / 2; ground.position.z = pz; ground.receiveShadow = true; group.add(ground);
+            surfaces.push(ground);
+            world.map.ground.forEach((g, i) => {
+                const w = g.x[1] - g.x[0], d = g.z[1] - g.z[0], look = mats[g.look] ? g.look : g.mat;
+                const pad = new THREE.Mesh(Procgen.scaleUv(new THREE.PlaneGeometry(w, d), w / (T[look] || 1), d / (T[look] || 1)), mats[look] || mats.concrete);
+                pad.rotation.x = -Math.PI / 2; pad.position.set((g.x[0] + g.x[1]) / 2, 0.004 + i * 0.002, (g.z[0] + g.z[1]) / 2); pad.receiveShadow = true;
+                group.add(pad); surfaces.push(pad);
+            });
+
+            if (village) VillageView.build(group, world, { mats, surfaces, merge, hillGeo, forest });
+            else {
+                // Boxes: drawn by their look (indoor surfaces), else by what they are.
+                for (const b of world.map.boxes) {
+                    const w = b.max[0] - b.min[0], h = b.max[1] - b.min[1], d = b.max[2] - b.min[2];
+                    const [r, seg] = b.mat === 'dirt' ? [Math.min(1.6, h * 0.45, d * 0.45), 4] : EDGE[b.mat] || EDGE.concrete;
+                    const look = mats[b.look] ? b.look : b.mat;
+                    const mesh = new THREE.Mesh(Procgen.roundBox(w, h, d, Math.min(r, h * 0.45), T[look] || 1, w > d ? 'x' : 'z', seg), mats[look] || mats.concrete);
+                    mesh.position.set((b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2);
+                    mesh.castShadow = true; mesh.receiveShadow = true;
+                    group.add(mesh); surfaces.push(mesh);
+                }
+                buildRange(group, world.cfg.range);
+                built.hall = world.cfg.range.hall;
+                built.display = buildHall(group, world.cfg.range, G.indoor).display;
+            }
+            built.targets = world.targets.map(tg => buildTarget(group, tg));
         }
+        setMap(world);
+
+        function resize() {
+            const w = canvas.clientWidth || window.innerWidth, h = canvas.clientHeight || window.innerHeight;
+            renderer.setSize(w, h, false);
+            camera.aspect = w / h; camera.updateProjectionMatrix();
+        }
+        function setShadowSize(n) {
+            if (sun.shadow.mapSize.x === n) return;
+            sun.shadow.mapSize.set(n, n);
+            if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+        }
+
+        // The sun's shadow box rides with the player, snapped to whole shadow
+        // texels so its edges do not crawl as you walk.
+        const lightRot = new THREE.Matrix4().lookAt(sunDir, new THREE.Vector3(), sc.up), lightInv = lightRot.clone().invert();
+        const centre = new THREE.Vector3();
+        let indoor = 0;
+        function update(world, dt) {
+            const p = world.player, HC = built.hall;
+            // Inside the indoor range: how far in (fading over HC.fade
+            // metres across its walls), and the sky light turned down to match.
+            const cp = camera.position;
+            indoor = HC ? M.smooth(-HC.fade, HC.fade, Math.min(cp.x - HC.x[0], HC.x[1] - cp.x, cp.z - HC.z[0], HC.z[1] - cp.z)) : 0;
+            scene.environmentIntensity = M.lerp(G.env, G.indoor.env, indoor);
+            hemi.intensity = M.lerp(G.hemi.intensity, G.indoor.hemi, indoor);
+            centre.set(p.x, 0, p.z).applyMatrix4(lightInv);
+            const tx = (sc.right - sc.left) / sun.shadow.mapSize.x, ty = (sc.top - sc.bottom) / sun.shadow.mapSize.y;
+            centre.x = Math.round(centre.x / tx) * tx; centre.y = Math.round(centre.y / ty) * ty;
+            centre.applyMatrix4(lightRot);
+            sun.target.position.copy(centre);
+            sun.position.copy(centre).addScaledVector(sunDir, 120);
+            sky.update(dt, camera);
+            if (lightFresh) lightFresh = false; else lightAge += dt;
+            muzzleLight.intensity = lightAge < FL.time ? lightK * (1 - lightAge / FL.time) : 0;
+            for (const v of built.targets) v.update(world, dt);
+        }
+        // A shot's light on the world; k scales it (a suppressor all but
+        // hides it). It shows in the next frame drawn, however late.
+        function flash(pos, k = 1) { muzzleLight.position.copy(pos); lightK = FL.world * k; lightAge = 0; lightFresh = true; }
+
+        return { renderer, scene, camera, env, sunDir, resize, update, flash, setShadowSize, setMap, surfaces, benchEnv,
+            get targets() { return built.targets; }, get display() { return built.display; }, get indoor() { return indoor; } };
+    }
+
+    const EDGE = { concrete: [0.03, 2], wood: [0.012, 2], dirt: [1.6, 4] };
+    // Frees what a map's group holds, but not the shared surfaces of
+    // render/materials.js (marked userData.shared).
+    function dispose(group) {
+        group.traverse(o => {
+            if (o.geometry) o.geometry.dispose();
+            for (const m of [].concat(o.material || [])) {
+                if (m.userData.shared) continue;
+                if (m.map && m.map.isCanvasTexture) m.map.dispose();
+                m.dispose();
+            }
+        });
+    }
+
+    // The outdoor range's own things: the painted line, signs and distance
+    // markers, hills and a treeline beyond the walls.
+    function buildRange(scene, R) {
         // A painted line along the front of the benches.
         const line = new THREE.Mesh(new THREE.PlaneGeometry(40, 0.12), new THREE.MeshStandardMaterial({ color: 0xd9b23a, roughness: 0.7 }));
         line.rotation.x = -Math.PI / 2; line.position.set(0, 0.006, -2.4); line.receiveShadow = true; scene.add(line);
-
-        // Boxes: drawn by their look (indoor surfaces), else by what they are.
-        const EDGE = { concrete: [0.03, 2], wood: [0.012, 2], dirt: [1.6, 4] };
-        for (const b of world.map.boxes) {
-            const w = b.max[0] - b.min[0], h = b.max[1] - b.min[1], d = b.max[2] - b.min[2];
-            const [r, seg] = b.mat === 'dirt' ? [Math.min(1.6, h * 0.45, d * 0.45), 4] : EDGE[b.mat] || EDGE.concrete;
-            const look = mats[b.look] ? b.look : b.mat;
-            const mesh = new THREE.Mesh(Procgen.roundBox(w, h, d, Math.min(r, h * 0.45), T[look] || 1, w > d ? 'x' : 'z', seg), mats[look] || mats.concrete);
-            mesh.position.set((b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2);
-            mesh.castShadow = true; mesh.receiveShadow = true;
-            scene.add(mesh); surfaces.push(mesh);
-        }
 
         // Signs.
         const post = new THREE.MeshStandardMaterial({ color: 0x3b3d40, roughness: 0.5, metalness: 0.6 });
@@ -143,7 +232,7 @@ const WorldView = (() => {
                 p.position.set(x + dx, 1.7, -3.7); p.castShadow = true; scene.add(p);
             }
         }
-        for (const d of world.cfg.range.markers) {
+        for (const d of R.markers) {
             const z = -2.5 - d;
             const xs = d <= 50 ? [-10, 0, 10] : [19.3];
             for (const x of xs) {
@@ -170,7 +259,7 @@ const WorldView = (() => {
         }
         const far = new THREE.Mesh(hills[0], hillMat);
         far.position.set(0, -10, -330); far.scale.set(260, 38, 60); scene.add(far);
-        const trees = [], HL = world.cfg.range.hall;
+        const trees = [], HL = R.hall;
         for (let i = 0; i < 170; i++) {
             const side = i % 2 ? 1 : -1, s = 4 + rnd() * 8;
             const x = side * (23.5 + rnd() * rnd() * 60), z = -190 + rnd() * 215;
@@ -179,6 +268,11 @@ const WorldView = (() => {
             trees.push([x, 0, z, s]);
         }
         for (let i = 0; i < 40; i++) trees.push([-22 + rnd() * 44, 8.5, -186 - rnd() * 40, 5 + rnd() * 7]);
+        scene.add(forest(trees, rnd));
+    }
+
+    // Conifers ([x, y, z, height] each) as one instanced mesh.
+    function forest(trees, rnd) {
         const treeMesh = new THREE.InstancedMesh(treeGeo(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }), trees.length);
         const m4 = new THREE.Matrix4(), tq = new THREE.Quaternion(), tc = new THREE.Color(), up = new THREE.Vector3(0, 1, 0);
         trees.forEach(([x, y, z, s], i) => {
@@ -188,54 +282,7 @@ const WorldView = (() => {
             treeMesh.setColorAt(i, tc.setScalar(0.8 + rnd() * 0.4));
         });
         treeMesh.castShadow = true; treeMesh.receiveShadow = true;
-        scene.add(treeMesh);
-
-        const targets = world.targets.map(tg => buildTarget(scene, tg));
-        const hall = buildHall(scene, world.cfg.range, G.indoor);
-        const benchEnv = studioEnv(renderer, G.indoor.benchEnv);
-
-        function resize() {
-            const w = canvas.clientWidth || window.innerWidth, h = canvas.clientHeight || window.innerHeight;
-            renderer.setSize(w, h, false);
-            camera.aspect = w / h; camera.updateProjectionMatrix();
-        }
-        function setShadowSize(n) {
-            if (sun.shadow.mapSize.x === n) return;
-            sun.shadow.mapSize.set(n, n);
-            if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
-        }
-
-        // The sun's shadow box rides with the player, snapped to whole shadow
-        // texels so its edges do not crawl as you walk.
-        const lightRot = new THREE.Matrix4().lookAt(sunDir, new THREE.Vector3(), sc.up), lightInv = lightRot.clone().invert();
-        const centre = new THREE.Vector3();
-        const HC = world.cfg.range.hall;
-        let indoor = 0;
-        function update(world, dt) {
-            const p = world.player;
-            // Inside the indoor range: how far in (fading over HC.fade
-            // metres across its walls), and the sky light turned down to match.
-            const cp = camera.position, dIn = Math.min(cp.x - HC.x[0], HC.x[1] - cp.x, cp.z - HC.z[0], HC.z[1] - cp.z);
-            indoor = M.smooth(-HC.fade, HC.fade, dIn);
-            scene.environmentIntensity = M.lerp(G.env, G.indoor.env, indoor);
-            hemi.intensity = M.lerp(G.hemi.intensity, G.indoor.hemi, indoor);
-            centre.set(p.x, 0, p.z).applyMatrix4(lightInv);
-            const tx = (sc.right - sc.left) / sun.shadow.mapSize.x, ty = (sc.top - sc.bottom) / sun.shadow.mapSize.y;
-            centre.x = Math.round(centre.x / tx) * tx; centre.y = Math.round(centre.y / ty) * ty;
-            centre.applyMatrix4(lightRot);
-            sun.target.position.copy(centre);
-            sun.position.copy(centre).addScaledVector(sunDir, 120);
-            sky.update(dt, camera);
-            if (lightFresh) lightFresh = false; else lightAge += dt;
-            muzzleLight.intensity = lightAge < FL.time ? lightK * (1 - lightAge / FL.time) : 0;
-            for (const v of targets) v.update(world, dt);
-        }
-        // A shot's light on the world; k scales it (a suppressor all but
-        // hides it). It shows in the next frame drawn, however late.
-        function flash(pos, k = 1) { muzzleLight.position.copy(pos); lightK = FL.world * k; lightAge = 0; lightFresh = true; }
-
-        return { renderer, scene, camera, env, sunDir, resize, update, flash, setShadowSize, targets, surfaces,
-            get indoor() { return indoor; }, display: hall.display, benchEnv };
+        return treeMesh;
     }
 
     // The reflections of a gun on the bench: a dim room with softboxes, a

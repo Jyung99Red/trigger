@@ -12,7 +12,8 @@ const Settings = (() => {
     function save() { try { localStorage.setItem(KEY, JSON.stringify(values)); } catch (_) { /* storage blocked */ } }
     function get(k) { if (!values) load(); return values[k]; }
     function set(k, v) { if (!values) load(); values[k] = v; save(); for (const f of listeners) f(k, v); }
-    function reset() { values = { ...gameConfig.settings }; save(); for (const k in values) for (const f of listeners) f(k, values[k]); }
+    // (The map played on is a choice, not a setting: it stays.)
+    function reset() { values = { ...gameConfig.settings, map: get('map') }; save(); for (const k in values) for (const f of listeners) f(k, values[k]); }
     function onChange(f) { listeners.push(f); }
 
     // Attachments fitted at the mod bench ({ gunId: { slot: partId } }).

@@ -11,8 +11,9 @@
 //     ao:    { samples, half, radius (m), intensity, bias, fade (m) } or null
 //     bloom: { strength, threshold, knee, levels } or null
 //   post.blend(k, look)   ease toward another look by k (0..1), e.g. for a
-//     close-up: look { ao: { radius, intensity }, vignette }; any left out
-//     stays as configured
+//     close-up or a view gone grey: look { ao: { radius, intensity },
+//     contrast, saturation, warmth, vignette }; any left out stays as
+//     configured
 //   post.setSize(w, h)   drawing-buffer pixels (renderer.getDrawingBufferSize)
 //   post.render(scene, camera, overlayScene, overlayCamera)
 //   post.height   the world target's height in pixels (point sizes)
@@ -261,7 +262,8 @@ const Post = (() => {
             } else { F.tBloom.value = black; F.bloomK.value = 0; }
 
             F.tWorld.value = rtWorld.texture; F.tOver.value = rtOver.texture;
-            F.grade.value.w = toward(o.grade.vignette ?? 0, look.vignette);
+            const g = o.grade;
+            F.grade.value.set(toward(g.contrast ?? 1, look.contrast), toward(g.saturation ?? 1, look.saturation), toward(g.warmth ?? 0, look.warmth), toward(g.vignette ?? 0, look.vignette));
             F.aspect.value = W / H; F.seed.value = (F.seed.value + 17.3) % 1000;
             pass(finalMat, null);
             renderer.autoClear = autoClear;

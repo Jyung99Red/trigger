@@ -34,7 +34,8 @@ const gameConfig = {
         fov: 95,            // horizontal at 16:9
         adsMode: 'hold', sprintMode: 'hold', crouchMode: 'toggle', leanMode: 'hold',
         volume: 0.8, damageNumbers: true, invertY: false,
-        quality: 'medium'   // key of graphics.quality
+        quality: 'medium',  // key of graphics.quality
+        map: 'range'        // 'range' | 'village' (Sim.MAPS)
     },
     look: { degPerCount: 0.022, spikeCounts: 600 },
 
@@ -181,6 +182,19 @@ const gameConfig = {
                     puff: { n: 2, color: 0x9c9b98, size: [0.04, 0.3], life: [0.5, 0.9], speed: [0.5, 1.5], spread: 0.6, alpha: 0.25, drag: 3.5 }
                 },
                 start: { base: 'steel' },
+                // The village: lime plaster over brick, stone, roof slabs, asphalt.
+                plaster: { base: 'paint', puff: { color: 0xd6cbb8 }, spray: { color: 0xdccfba }, chunk: { color: 0xa8674a, n: 6 }, decal: { kind: 'paint', size: 0.17 } },
+                ochre: { base: 'plaster', puff: { color: 0xd4b88f }, spray: { color: 0xd9bd92 } },
+                white: { base: 'plaster', puff: { color: 0xe4e0d6 }, spray: { color: 0xece8de } },
+                stone: { base: 'concrete', puff: { color: 0xb3a890 }, spray: { color: 0xc0b59c }, chunk: { color: 0x8a8068, n: 9 }, spark: { n: 12 } },
+                well: { base: 'stone' },
+                roof: { base: 'concrete' },
+                asphalt: { base: 'concrete', puff: { color: 0x8e8b86, n: 3 }, spray: { color: 0x55534f }, chunk: { color: 0x2f2f30, n: 8 }, spark: { n: 5 }, decal: { kind: 'concrete', size: 0.13 } },
+                // A teammate in the way (the bullet stops, no harm): a scuff of cloth.
+                cloth: {
+                    puff: { n: 2, color: 0x8b8670, size: [0.04, 0.2], life: [0.3, 0.6], speed: [0.4, 1.2], spread: 0.6, alpha: 0.3, drag: 5 },
+                    chunk: { n: 3, color: 0x6b6450, size: 0.008, life: [0.3, 0.6], speed: [1, 3], spread: 0.7, up: 0.5, g: 9.8, drag: 1.5 }
+                },
                 dummy: {
                     puff: { n: 3, color: 0xd8c49a, size: [0.04, 0.3], life: [0.5, 0.9], speed: [0.6, 1.5], spread: 0.6, alpha: 0.35, drag: 4 },
                     chunk: { n: 5, color: 0xb59c6e, size: 0.012, life: [0.4, 0.8], speed: [1.5, 3.5], spread: 0.7, up: 1, g: 9.8, drag: 1.5 }
@@ -749,11 +763,28 @@ const gameConfig = {
         drill: { count: 8, countdown: 1.5, gap: 0.25 }
     },
 
+    // Being hit and going down, as the player sees it (ui/app.js, ui/hud.js):
+    // red at the screen's edges for a hit (`edge` a point of damage, at
+    // most `max`, fading over `fade` s) and while health is under `low`;
+    // where a hit came from, an arc round the crosshair for `arrow` s; a
+    // shot by a soldier heard `quiet` dB down every doubling of distance
+    // past `near` m. Down: the gun lowered over `lower` s, the eye falling
+    // to `eye` m over the feet in `fall` s and rolling `roll` degrees the
+    // way the bullet went, the picture easing to `look` (Post.blend) over
+    // `grey` s.
+    hurt: { edge: 0.02, max: 0.7, fade: 0.8, low: 40, arrow: 2.2, near: 8, quiet: 5,
+        down: { lower: 0.35, fall: 0.7, eye: 0.35, roll: 24, grey: 1.2, look: { saturation: 0.12, contrast: 1.08, vignette: 0.75 } } },
+
     // Soldiers (core/soldiers.js): the two sides' people, AI now, players
     // online later. Their bodies move by `player` above.
     soldiers: {
         hp: 100,
-        respawn: 6,     // seconds down before standing up again where it started
+        respawn: 6,     // seconds down before standing up again (the player too)
+        // Health comes back to full (the user's, 2026-12-06): after `delay`
+        // seconds without a hit, `rate` a second.
+        regen: { delay: 4, rate: 60 },
+        // Bodies that ended up inside each other part at most this fast, m/s.
+        push: 1.5,
         turn: 220,      // how fast a soldier turns its body and aim, degrees a second
         loadout: { west: ['m4a1', 'pistol'], east: ['akm', 'pistol'] },
         // Hit zones in the soldier's frame (x right, y up, z ahead; metres
@@ -768,10 +799,12 @@ const gameConfig = {
             { zone: 'limb', stand: [[-0.22, 1.14, 0.1], [0.04, 1.32, 0.55]], crouch: [[-0.22, 0.66, 0.14], [0.04, 0.84, 0.58]], lean: 0.8 },
             { zone: 'limb', stand: [[-0.2, 0, -0.14], [0.2, 0.98, 0.15]], crouch: [[-0.24, 0, -0.38], [0.24, 0.52, 0.42]], lean: 0 }
         ],
-        // The range's soldiers walk their path's points in turn and at each
-        // stop a while (hold, seconds), turned to the player, aiming until
-        // `lower` seconds are left; sometimes crouched or reloading.
-        patrol: { reach: 0.35, hold: [2.5, 5], lower: 0.7, crouch: 0.35, reload: 0.25, pace: 0.45 },
+        // Soldiers on patrol walk their path's points in turn and at each
+        // stop a while (hold, seconds), turned to their enemy, aiming until
+        // `lower` seconds are left; sometimes crouched or reloading. Walking
+        // slower than stuck[0] m/s for stuck[1] s, they step aside for
+        // stuck[2] s.
+        patrol: { reach: 0.35, hold: [2.5, 5], lower: 0.7, crouch: 0.35, reload: 0.25, pace: 0.45, stuck: [0.3, 0.5, 0.6] },
         range: [
             { side: 'west', path: [[12, -14], [18, -16]] },
             { side: 'east', path: [[17.5, -22], [12, -24.5]] },
@@ -895,5 +928,114 @@ const gameConfig = {
             // (step, range, ease 1/s), reachEase (the view widening for a
             // longer gun, 1/s).
             view: { turn: 0.008, ease: 22, maxSpin: 6, spinDecay: 6, fill: 0.88, zoomStep: 1.12, zoom: [0.7, 3], zoomEase: 12, reachEase: 6 } }
+    },
+
+    // The village (the user's, 2026-12-06: a village street, about 60 x
+    // 80 m), west against east, for up to 4 a side. A street runs the
+    // length of it (along z), with a square in the middle and flat-roofed
+    // houses either side (doors and windows to fight through), back lanes
+    // behind them, walled yards, and one roof reached by outside stairs.
+    // West stands up at the +z end facing -z, east at the -z end. Listed
+    // is the west half and the middle; `mirror` builds it all again turned
+    // half round (core/range.js), so both sides have the same map. Box,
+    // wall, house and stairs fields as in core/range.js; look picks the
+    // surface drawn (and the impact), mat what a bullet hits.
+    village: {
+        bounds: { x: [-30, 30], z: [-40, 40] },
+        mirror: true,
+        // Where the west side stands up (east: these turned half round).
+        spawns: { west: [{ x: -9, z: 36, yaw: 0 }, { x: -5, z: 38, yaw: 0 }, { x: -1.5, z: 36, yaw: 0 },
+            { x: 2.5, z: 38, yaw: 0 }, { x: 6, z: 36, yaw: 0 }, { x: 10, z: 38, yaw: 0 }] },
+        // The sun's shadow box round the player (graphics.shadow's, here).
+        shadow: { halfWidth: 42, ahead: 46, behind: 46 },
+        ground: [
+            { x: [-4, 4], z: [-40, 40], mat: 'concrete', look: 'asphalt', one: true },
+            { x: [-9, 9], z: [-6, 6], mat: 'concrete', look: 'pad', one: true }
+        ],
+        // Every house: walls t thick, a roof slab `roof` thick; doors are
+        // door[0] wide and door[1] high, windows window[0] wide from
+        // window[1] to window[2] up (unless an opening says otherwise).
+        houses: [
+            // Front row, left of the street (seen from the west end).
+            { x: [-14.5, -6], z: [7, 15], h: 3.0, t: 0.3, roof: 0.25, door: [1.1, 2.2], window: [1.0, 1.0, 2.0], look: 'plaster',
+                doors: [{ wall: 'x1', at: 11 }, { wall: 'x0', at: 9 }],
+                windows: [{ wall: 'x1', at: 8.6 }, { wall: 'x1', at: 13.4 }, { wall: 'z0', at: -10.25 }, { wall: 'z1', at: -12 }] },
+            { x: [-14.5, -6], z: [19, 27], h: 3.4, t: 0.3, roof: 0.25, door: [1.1, 2.2], window: [1.0, 1.0, 2.0], look: 'ochre',
+                doors: [{ wall: 'x1', at: 23 }, { wall: 'z0', at: -12.5 }],
+                windows: [{ wall: 'x1', at: 20.6 }, { wall: 'x1', at: 25.4 }, { wall: 'x0', at: 23 }, { wall: 'z0', at: -8.5 }] },
+            // Back row, left: the house with the roof, its stairs up the
+            // back lane side; a shed in the walled yard behind the front row.
+            { x: [-29, -21], z: [3, 11], h: 3.0, t: 0.3, roof: 0.25, door: [1.1, 2.2], window: [1.0, 1.0, 2.0], look: 'white',
+                parapet: { h: 0.9, t: 0.2, gaps: [{ wall: 'x1', at: 4.2, w: 2.0 }] },
+                doors: [{ wall: 'z1', at: -25 }],
+                windows: [{ wall: 'z0', at: -26.5 }, { wall: 'z0', at: -23 }, { wall: 'z1', at: -27.5 }] },
+            { x: [-29.5, -25], z: [22, 27.5], h: 2.6, t: 0.25, roof: 0.2, door: [1.1, 2.1], window: [0.8, 1.1, 1.8], look: 'stone', roofLook: 'roof',
+                doors: [{ wall: 'x1', at: 24.5 }] },
+            // Front row, right of the street.
+            { x: [6, 15], z: [5, 13], h: 3.2, t: 0.3, roof: 0.25, door: [1.1, 2.2], window: [1.0, 1.0, 2.0], look: 'white',
+                doors: [{ wall: 'x0', at: 9 }, { wall: 'x1', at: 11.5 }],
+                windows: [{ wall: 'x0', at: 6.6 }, { wall: 'x0', at: 11.4 }, { wall: 'z0', at: 10.5 }, { wall: 'z1', at: 9 }, { wall: 'x1', at: 7.5 }] },
+            { x: [6, 13.5], z: [18, 26], h: 3.0, t: 0.3, roof: 0.25, door: [1.1, 2.2], window: [1.0, 1.0, 2.0], look: 'plaster',
+                doors: [{ wall: 'x0', at: 22 }, { wall: 'z0', at: 10 }],
+                windows: [{ wall: 'x0', at: 19.8 }, { wall: 'x0', at: 24.2 }, { wall: 'x1', at: 22 }, { wall: 'z1', at: 9.75 }] },
+            // Back row, right.
+            { x: [21, 29.5], z: [2, 10], h: 3.0, t: 0.3, roof: 0.25, door: [1.1, 2.2], window: [1.0, 1.0, 2.0], look: 'ochre',
+                doors: [{ wall: 'x0', at: 6 }, { wall: 'z1', at: 25 }],
+                windows: [{ wall: 'x0', at: 3.6 }, { wall: 'x0', at: 8.4 }, { wall: 'z0', at: 25 }] }
+        ],
+        // Garden and yard walls, cut by gates (openings, as for walls in core/range.js).
+        walls: [
+            // The walled yard behind the left front row, its gate on the back lane.
+            { x: [-21.4, -21], z: [14, 28], h: 2.2, mat: 'concrete', look: 'stone', openings: [{ at: 18.5, w: 2.4 }] },
+            { x: [-30, -21.4], z: [14, 14.4], h: 2.2, mat: 'concrete', look: 'stone' },
+            { x: [-30, -21.4], z: [27.6, 28], h: 2.2, mat: 'concrete', look: 'stone' },
+            // The orchard on the right: low walls with gaps, a high wall at the back.
+            { x: [21, 30], z: [12, 12.4], h: 1.0, mat: 'concrete', look: 'stone', openings: [{ at: 24.5, w: 1.6 }] },
+            { x: [21, 21.4], z: [12.4, 27.6], h: 1.0, mat: 'concrete', look: 'stone', openings: [{ at: 16.5, w: 1.6 }, { at: 23.5, w: 1.6 }] },
+            { x: [21, 30], z: [27.6, 28], h: 2.2, mat: 'concrete', look: 'stone' }
+        ],
+        stairs: [{ x: [-21, -19.8], z: [3.7, 10.5], up: '-z', to: 3.25, steps: 11, mat: 'concrete', look: 'stone' }],
+        boxes: [
+            // The edge: stone walls round it all.
+            { x: [-31, -30], z: [-41, 41], h: 3.6, mat: 'concrete', look: 'stone' },
+            { x: [-30, 30], z: [40, 41], h: 3.6, mat: 'concrete', look: 'stone' },
+            // The well in the square, market stalls, wrecks on the street.
+            { x: [-0.9, 0.9], z: [-0.9, 0.9], h: 0.9, mat: 'concrete', look: 'well', one: true },
+            { x: [-9, -6.6], z: [1, 4.6], h: 0.95, mat: 'wood', look: 'stall' },
+            // A car: its body (look 'car') and its cabin on it ('cab').
+            { x: [1.4, 3.2], z: [9, 13.4], h: 0.95, mat: 'steel', look: 'car' },
+            { x: [1.5, 3.1], z: [10.2, 12.6], y0: 0.95, h: 0.5, mat: 'steel', look: 'cab' },
+            { x: [9, 13.3], z: [13.5, 15.3], h: 0.95, mat: 'steel', look: 'car' },
+            { x: [10.1, 12.4], z: [13.6, 15.2], y0: 0.95, h: 0.5, mat: 'steel', look: 'cab' },
+            { x: [-0.6, 1.9], z: [24, 30.5], h: 2.9, mat: 'steel', look: 'truck' },
+            // Cover near the spawn: sandbags, a low wall, crates.
+            { x: [-8.5, -5.5], z: [33, 33.8], h: 1.0, mat: 'dirt', look: 'sandbags' },
+            { x: [5.5, 8.5], z: [29, 29.8], h: 1.0, mat: 'dirt', look: 'sandbags' },
+            { x: [-14.5, -6], z: [30.5, 31], h: 1.1, mat: 'concrete', look: 'stone' },
+            { x: [-24, -22.8], z: [16, 17.2], h: 1.1, mat: 'wood', look: 'crate' },
+            { x: [-23.9, -22.9], z: [16.1, 17.1], h: 0.9, y0: 1.1, mat: 'wood', look: 'crate' },
+            { x: [11, 12.2], z: [31, 32.2], h: 1.1, mat: 'wood', look: 'crate' },
+            { x: [12.4, 13.6], z: [31.2, 32.4], h: 1.1, mat: 'wood', look: 'crate' },
+            // Telegraph poles along the street (wires drawn between them).
+            { x: [-5.85, -5.6], z: [29.9, 30.15], h: 7, mat: 'wood', look: 'pole' },
+            { x: [-5.85, -5.6], z: [16.9, 17.15], h: 7, mat: 'wood', look: 'pole' },
+            { x: [-5.85, -5.6], z: [3.9, 4.15], h: 7, mat: 'wood', look: 'pole' }
+        ],
+        // Trees, drawn only (no box): the orchard.
+        trees: [{ x: 24, z: 15.5 }, { x: 27.3, z: 18.5 }, { x: 24.4, z: 21.5 }, { x: 27.6, z: 24.8 }],
+        // Drawn round it, not solid (render/village_view.js): the ground
+        // plane `plane` metres across; hills, conifers and houses, each
+        // [count, from, to] metres from the middle (none within 4 m of the
+        // walls); `sag`, m, of the wires between the poles.
+        scenery: { plane: 700, hills: [18, 130, 230], trees: [170, 38, 110], houses: [14, 48, 85], sag: 0.45 },
+        // Soldiers on patrol (until the AI): west ones, turned half round
+        // for east; the player is a fourth on its side, so east has one
+        // more of its own (`one`).
+        soldiers: [
+            { side: 'west', path: [[-3, 35], [-5, 17], [-5, 4]] },
+            { side: 'west', path: [[3, 35], [4.5, 16.5], [13, 16.5]] },
+            { side: 'west', path: [[-10, 37], [-17.5, 30], [-17.5, 13]] },
+            { side: 'east', path: [[2, -37], [5, -18], [-1, -6]], one: true }
+        ]
     }
 };

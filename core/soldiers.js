@@ -1,11 +1,19 @@
-// Soldiers: bodies that fight besides the player (AI now, remote players
-// once online). Each has a body (Player), its own guns (Weapons, from its
-// side's loadout), health, a team and a side ('west' | 'east', its looks).
-// A soldier steps through a view of the world that is its own (`view`:
-// the world with this soldier's player, arsenal, stats and an events list
-// of its own), so the player and gun code runs for it unchanged; its
-// events then go out into world.events marked `actor: id`, and its shots
-// carry `by` (the soldier), so they never hit it.
+// Soldiers: every body that fights, the player's own included (AI now,
+// remote players once online). Each has a body (Player), its own guns
+// (Weapons, from its side's loadout), health that comes back after a while
+// unhurt, a team and a side ('west' | 'east', its looks). A soldier steps
+// through a view of the world that is its own (`view`: the world with this
+// soldier's player, arsenal, stats and an events list of its own), so the
+// player and gun code runs for it unchanged; its events then go out into
+// world.events marked `actor: id`, and its shots carry `by` (the soldier),
+// so they never hit it.
+//
+// The player is the unit `world.me` (`human`, id 0): its body, guns and
+// tally are the world's own (world.player, world.arsenal, world.stats), it
+// steps through the world itself (so its events carry no actor) on the
+// input it is given, and it takes hits, dies and stands up again like the
+// rest. world.units is every unit, the player first; world.soldiers the
+// others.
 //
 // Hit zones are boxes in the soldier's own frame (x right, y up, z ahead),
 // gameConfig.soldiers.zones standing and crouched, eased by its crouch
@@ -17,24 +25,49 @@ const Soldiers = (() => {
         jump: false, reload: false, swap: false, slot: -1, cycle: 0, lean: 0, inspect: false });
     const stats = () => ({ shots: 0, hits: 0, heads: 0, kills: 0, lastTTK: -1, lastTTKShots: 0, lastKillDist: 0 });
 
-    // o: { side, team, name, spawn: { x, z, yaw }, loadout, fitted, brain }
+    // o: { side, team, name, spawn: { x, z, yaw }, spawns (several to pick
+    // from on each respawn), loadout, fitted, brain }
     function create(world, o) {
-        const cfg = world.cfg, S = cfg.soldiers;
-        const u = {
-            id: world.nextActor++, kind: 'soldier', side: o.side, team: o.team ?? (o.side === 'west' ? 0 : 1), name: o.name || '',
-            spawn: { ...o.spawn }, loadout: o.loadout || S.loadout[o.side], fitted: o.fitted || {},
-            hp: S.hp, maxHp: S.hp, alive: true, deadT: 0, lastHit: null, brain: o.brain || null, input: idle()
-        };
+        const u = unit(world, world.nextActor++, o);
         arm(world, u);
         world.soldiers.push(u);
+        world.units.push(u);
         return u;
     }
-    // A fresh body, guns and tally (at the start and on respawn).
+    // The player's unit (world.me): team -1 is no team, everyone's enemy
+    // (the range). Its guns are cfg.loadout, fitted as `o.fitted`.
+    function human(world, o) {
+        const u = unit(world, 0, { loadout: world.cfg.loadout, team: -1, ...o });
+        u.human = true;
+        u.stats = world.stats;
+        // The world's random numbers: the player's spread as before.
+        u.rand = world.rand;
+        arm(world, u);
+        world.units.unshift(u);
+        return u;
+    }
+    function unit(world, id, o) {
+        const S = world.cfg.soldiers, side = o.side || 'west';
+        return {
+            id, kind: 'soldier', side, team: o.team ?? (side === 'east' ? 1 : 0), name: o.name || '',
+            spawn: { ...o.spawn }, spawns: o.spawns || null, loadout: o.loadout || S.loadout[side], fitted: { ...(o.fitted || {}) },
+            hp: S.hp, maxHp: S.hp, alive: true, deadT: 0, lastHit: null, brain: o.brain || null, input: idle()
+        };
+    }
+    // A fresh body, guns and tally (at the start and on respawn). The
+    // player keeps its parts and the gun it had in hand.
     function arm(world, u) {
-        const cfg = world.cfg;
-        u.body = Player.create(cfg.player, u.spawn);
-        u.arsenal = Weapons.create({ ...cfg, loadout: u.loadout }, u.fitted);
+        const cfg = world.cfg, old = u.arsenal;
+        if (old) for (const s of old.slots) u.fitted[s.id] = { ...s.parts };
+        u.body = Player.create(cfg.player, spawnOf(world, u));
+        u.arsenal = Weapons.create({ ...cfg, loadout: u.loadout }, u.fitted, u.human && old ? old.cur : 0);
+        if (u.human && old) u.arsenal.prev = old.prev;
         u.stats = u.stats || stats();
+        if (u.human) {
+            u.view = world;
+            world.player = u.body; world.arsenal = u.arsenal;
+            return;
+        }
         // Its own random numbers, so the player's spread does not hang on
         // how many soldiers there are.
         u.rand = u.rand || M.rng((world.seed || 1) * 7919 + u.id * 104729);
@@ -44,26 +77,68 @@ const Soldiers = (() => {
         });
     }
 
-    function step(world, u, dt) {
+    // Is `b` an enemy of `a`? No team (-1) is everyone's enemy.
+    const foes = (a, b) => a !== b && (a.team < 0 || b.team < 0 || a.team !== b.team);
+    // Where `u` stands up: its spawn, or of its spawns the one free of
+    // other bodies farthest from the nearest living enemy (ties at random).
+    function spawnOf(world, u) {
+        if (!u.spawns || !u.spawns.length) return u.spawn;
+        const r = 2 * world.cfg.player.radius + 0.1, others = (world.units || []).filter(q => q !== u && q.alive && q.body);
+        let bestD = -1, ties = [];
+        for (const s of u.spawns) {
+            if (others.some(q => Math.hypot(q.body.x - s.x, q.body.z - s.z) < r)) continue;
+            let d = 1e9;
+            for (const q of others) if (foes(u, q)) d = Math.min(d, Math.hypot(q.body.x - s.x, q.body.z - s.z));
+            if (d > bestD + 1e-6) { bestD = d; ties = [s]; } else if (Math.abs(d - bestD) <= 1e-6) ties.push(s);
+        }
+        if (!ties.length) return u.spawns[0];
+        return ties.length > 1 ? ties[Math.floor(u.rand() * ties.length)] : ties[0];
+    }
+
+    // One step of unit `u`: down, the respawn clock; up, health coming
+    // back, then its body and guns on its brain's input (or `given`, the
+    // player's).
+    function step(world, u, dt, given) {
         const S = world.cfg.soldiers;
         if (!u.alive) {
             u.deadT += dt;
             if (u.deadT >= S.respawn) {
                 u.alive = true; u.hp = u.maxHp; u.deadT = 0; u.lastHit = null;
                 arm(world, u);
-                world.events.push({ type: 'respawn', actor: u.id });
+                world.events.push(u.human ? { type: 'respawn' } : { type: 'respawn', actor: u.id });
             }
             return;
         }
+        if (u.hp < u.maxHp && world.time - (u.lastHit ? u.lastHit.t : -1e9) >= S.regen.delay) u.hp = Math.min(u.maxHp, u.hp + S.regen.rate * dt);
         const v = u.view, p = u.body;
-        const input = u.brain ? u.brain(world, u, dt) : idle();
+        const input = u.brain ? u.brain(world, u, dt) : given || idle();
         u.input = input;
-        // As for the player: pulling the trigger ends a sprint.
-        if ((input.fire || input.firePressed) && p.sprinting) p.sprintLock = true;
+        // Pulling the trigger ends a sprint (until the sprint key is let go).
+        if ((input.fire || input.firePressed) && p.sprinting) { p.sprintLock = true; v.events.push({ type: 'sprintCancel' }); }
         Player.step(v, input, dt, Weapons.current(v).def, Weapons.adsEase(v));
         Weapons.step(v, input, dt);
+        if (v === world) return;
         for (const e of v.events) { e.actor = u.id; world.events.push(e); }
         v.events.length = 0;
+    }
+
+    // Bodies that ended up inside each other (stood up on the same spot,
+    // say) are eased apart, at most soldiers.push m/s, never into a wall.
+    function separate(world, dt) {
+        const us = world.units, cfg = world.cfg, R = 2 * cfg.player.radius, most = cfg.soldiers.push * dt;
+        for (let i = 0; i < us.length; i++) for (let j = i + 1; j < us.length; j++) {
+            const a = us[i], b = us[j];
+            if (!a.alive || !b.alive) continue;
+            const p = a.body, q = b.body;
+            if (p.y >= q.y + q.height || q.y >= p.y + p.height) continue;
+            let dx = p.x - q.x, dz = p.z - q.z, d = Math.hypot(dx, dz);
+            if (d >= R) continue;
+            // Right on top of each other: apart along a fixed way per pair.
+            if (d < 1e-6) { const k = ((a.id * 31 + b.id * 17) % 360) * M.RAD; dx = Math.cos(k); dz = Math.sin(k); d = 1e-6; dx *= d; dz *= d; }
+            const s = Math.min(R - d, most) / 2 / d;
+            Player.shove(p, world.map, cfg.player, dx * s, dz * s);
+            Player.shove(q, world.map, cfg.player, -dx * s, -dz * s);
+        }
     }
 
     // The hit zones now, in the soldier's frame: [{ zone, min, max }].
@@ -123,15 +198,16 @@ const Soldiers = (() => {
         return h;
     }
 
-    // A bullet's blow on soldier `u` from `by` (a soldier, or null: the
-    // player) along `dir`. Returns the hit event.
-    function hit(world, u, zone, damage, point, dist, through, by, dir) {
+    // A bullet's blow on soldier `u` from `by` (a unit: the player is
+    // world.me, id 0) along `dir`, fired with gun `weapon` from `from` (the
+    // shooter's eye). Returns the hit event.
+    function hit(world, u, zone, damage, point, dist, through, by, dir, weapon, from) {
         const st = by ? by.stats : world.stats;
-        const ev = { type: 'hit', target: u.id, kind: 'soldier', zone, damage: Math.min(u.hp, damage), kill: false, point, dist,
-            head: zone === 'head', through, by: by ? by.id : 0 };
+        const ev = { type: 'hit', target: u.id, kind: 'soldier', zone, damage: Math.min(Math.ceil(u.hp), damage), kill: false, point, dist,
+            head: zone === 'head', through, by: by ? by.id : 0, weapon: weapon || '', from: from ? { x: from.x, y: from.y, z: from.z } : null };
         if (!through) { st.hits++; if (zone === 'head') st.heads++; }
         u.hp -= damage;
-        u.lastHit = { t: world.time, zone, dir: dir ? { x: dir.x, z: dir.z } : null, by: ev.by };
+        u.lastHit = { t: world.time, zone, dir: dir ? { x: dir.x, z: dir.z } : null, by: ev.by, weapon: ev.weapon, from: ev.from };
         if (u.hp <= 0) {
             u.hp = 0; u.alive = false; u.deadT = 0;
             ev.kill = true;
@@ -141,17 +217,20 @@ const Soldiers = (() => {
         return ev;
     }
 
-    // ---- a patrol (the range, until the AI) ----
-    // Walk the path's points in turn; at each, stop, turn to the player and
-    // aim a while, now and then crouched or reloading.
+    // ---- a patrol (until the AI) ----
+    // Walk the path's points in turn (from the first again after a
+    // respawn); at each, stop, turn to its enemy (the player, if that is
+    // one, else the nearest) and aim a while, now and then crouched or
+    // reloading. Held up by another body, it steps aside a moment.
     function patrol(path) {
-        let i = 0, hold = 0, crouch = false, reloadAt = -1;
+        let i = 0, hold = 0, crouch = false, reloadAt = -1, body = null, stuck = 0, aside = 0, way = 1;
         return (world, u, dt) => {
             const inp = idle(), p = u.body, P = world.cfg.soldiers.patrol, rnd = u.rand;
+            if (p !== body) { body = p; i = 0; hold = 0; stuck = aside = 0; }
             if (hold > 0) {
                 hold -= dt;
-                const pl = world.player, eye = Player.eye(pl, world.cfg.player);
-                turnToward(world, u, pl.x, eye.y, pl.z, dt);
+                const f = foeOf(world, u);
+                if (f) { const eye = Player.eye(f.body, world.cfg.player); turnToward(world, u, f.body.x, eye.y, f.body.z, dt); }
                 inp.ads = hold > P.lower; inp.crouch = crouch;
                 if (reloadAt >= 0 && hold < reloadAt) { inp.reload = true; reloadAt = -1; }
                 if (hold <= 0) i = (i + 1) % path.length;
@@ -168,8 +247,26 @@ const Soldiers = (() => {
             // Walk once roughly facing the way.
             const off = Math.abs(wrap(yawTo(p, tx, tz) - p.yaw));
             inp.move.f = off < 60 ? P.pace : 0;
+            // Going nowhere while walking: a step to the side.
+            if (aside > 0) { aside -= dt; inp.move.s = way; }
+            else if (inp.move.f && Math.hypot(p.vx, p.vz) < P.stuck[0]) {
+                stuck += dt;
+                if (stuck > P.stuck[1]) { stuck = 0; aside = P.stuck[2]; way = rnd() < 0.5 ? -1 : 1; }
+            } else stuck = 0;
             return inp;
         };
+    }
+    // Who `u` faces: the player if an enemy and up, else the nearest enemy up.
+    function foeOf(world, u) {
+        const me = world.me;
+        if (me && me.alive && foes(u, me)) return me;
+        let best = null, bd = Infinity;
+        for (const q of world.units) {
+            if (!q.alive || !foes(u, q)) continue;
+            const d = Math.hypot(q.body.x - u.body.x, q.body.z - u.body.z);
+            if (d < bd) { bd = d; best = q; }
+        }
+        return best || (me && me.alive ? me : null);
     }
     const wrap = a => ((a + 540) % 360) - 180;
     const yawTo = (p, x, z) => Math.atan2(-(x - p.x), -(z - p.z)) / M.RAD;
@@ -182,5 +279,5 @@ const Soldiers = (() => {
         Player.look(p, cfg.player, dy, dp);
     }
 
-    return { create, step, zones, raycast, through, hit, patrol, idle };
+    return { create, human, step, separate, foes, zones, raycast, through, hit, patrol, idle };
 })();

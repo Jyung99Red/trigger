@@ -14,6 +14,8 @@
     <canvas id="game"></canvas>
 
     <div id="hud" hidden>
+        <div id="hurt"></div>
+        <div id="dirs"></div>
         <div id="crosshair"><i id="ch-t"></i><i id="ch-b"></i><i id="ch-l"></i><i id="ch-r"></i><b></b></div>
         <div id="hitmarker"><i></i><i></i><i></i><i></i></div>
         <div id="scope" hidden><div class="ring"></div><i class="h"></i><i class="v"></i><i class="dot"></i></div>
@@ -29,6 +31,8 @@
             <div class="line"><span id="wpn-name"></span><span id="wpn-mode"></span></div>
             <div class="ammo"><span id="ammo-mag"></span><span id="ammo-res"></span></div>
         </div>
+        <div id="health"><div id="hp-bar"><div id="hp-fill"></div></div><span id="hp-num"></span></div>
+        <div id="down" hidden><div class="big">阵亡</div><div id="down-by"></div><div id="down-t"></div></div>
         <div id="fps"></div>
         <div id="help" hidden>
             <b>操作</b>
@@ -42,7 +46,8 @@
     <div id="menu">
         <div class="panel">
             <h1>扳机 <small>TRIGGER</small></h1>
-            <div id="menu-title-sub" class="sub">靶场 · 射击手感原型</div>
+            <div id="menu-title-sub" class="sub">射击手感原型</div>
+            <div class="maps"><span>地图</span><div class="seg" id="map-seg"></div></div>
             <button id="btn-play" class="primary">开始</button>
             <div class="cols">
                 <div>
@@ -62,11 +67,21 @@
                     <div><kbd>F</kbd> 改装台（室内靶场里，换配件）</div>
                     <div><kbd>T</kbd> 清空统计　<kbd>H</kbd> 操作说明</div>
                     <div><kbd>Esc</kbd> 暂停</div>
-                    <h2>靶道</h2>
-                    <div>1 近距离人形靶 · 2 中距离与移动靶</div>
-                    <div>3 反应训练：射击红色钢板开始</div>
-                    <div>4 远距离钢板，50–150 米</div>
-                    <div>右墙的门进室内靶场：5–25 米，后墙有改装台</div>
+                    <div id="info-range">
+                        <h2>靶道</h2>
+                        <div>1 近距离人形靶 · 2 中距离与移动靶</div>
+                        <div>3 反应训练：射击红色钢板开始</div>
+                        <div>4 远距离钢板，50–150 米</div>
+                        <div>右墙的门进室内靶场：5–25 米，后墙有改装台</div>
+                    </div>
+                    <div id="info-village" hidden>
+                        <h2>村庄街道</h2>
+                        <div>西方四人对东方四人：你和三名队友从街道一端出发</div>
+                        <div>4 秒没再中弹，血量很快回满</div>
+                        <div>阵亡 6 秒后在己方一端复活，枪和配件不变</div>
+                        <div>队友会挡子弹，但不会受伤</div>
+                        <div>一栋白房子的楼梯通到屋顶</div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -92,7 +107,7 @@
             'render/rig/procgen.js', 'render/rig/sky.js', 'render/rig/post.js',
             'render/rig/particles.js', 'render/rig/decals.js', 'render/rig/muzzle_flash.js',
             'render/rig/sdf.js', 'render/rig/humanoid.js', 'render/rig/body_anim.js',
-            'render/materials.js', 'render/guns.js', 'render/attachments.js', 'render/characters.js', 'render/world_view.js', 'render/fx.js',
+            'render/materials.js', 'render/guns.js', 'render/attachments.js', 'render/characters.js', 'render/village_view.js', 'render/world_view.js', 'render/fx.js',
             'render/soldiers_view.js',
             'ui/sfx_prints.js', 'ui/sfx_synth.js', 'ui/sfx.js', 'ui/settings.js', 'ui/input.js', 'ui/hud.js', 'ui/app.js'
         ];

@@ -348,6 +348,14 @@ const Sfx = (() => {
             tone(d, t + 0.12, 0.16, { freq: 1470, gain: 0.16 });
         }
     }
+    // Being hit: a dull thump through the body, heavier for k up to 1 (a kill).
+    function hurt(k = 0.5) {
+        if (!ready()) return;
+        const t = ctx.currentTime, d = out(0.7, { room: 0 });
+        tone(d, t, 0.16 + 0.1 * k, { freq: 90, to: 42, gain: 0.45 + 0.5 * k });
+        noise(d, t, 0.09, { type: 'lowpass', freq: 650, gain: 0.3 + 0.35 * k });
+        noise(d, t, 0.025, { freq: 2400, q: 2, gain: 0.14 });
+    }
     // The sound of the bullet arriving, heard after dist / speed of sound.
     function impact(mat, dist) {
         if (!ready()) return;
@@ -378,5 +386,5 @@ const Sfx = (() => {
     }
     function ui() { beep(1400, 0.04, 0); }
 
-    return { get state() { return ctx ? ctx.state : 'none'; }, get room() { return roomK; }, unlock, setVolume, setRoom, preload, play, gun, dry, pump, shellIn, magOut, magIn, bolt, cycleBack, cycleFwd, holster, draw, ads, step, jump, land, breath, hitmark, impact, popup, beep, ui };
+    return { get state() { return ctx ? ctx.state : 'none'; }, get room() { return roomK; }, unlock, setVolume, setRoom, preload, play, gun, dry, pump, shellIn, magOut, magIn, bolt, cycleBack, cycleFwd, holster, draw, ads, step, jump, land, breath, hitmark, hurt, impact, popup, beep, ui };
 })();

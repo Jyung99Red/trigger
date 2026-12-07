@@ -4,7 +4,10 @@ TRIGGER (扳机): a browser first-person shooting range, a prototype for gun
 feel in the style of modern military shooters: recoil that moves the aim
 (learnable patterns, partial recovery), aiming down sights, tactical and
 empty reloads, holster/draw weapon switching, sprint-out delay, hit
-feedback. Desktop only (pointer lock). No vehicles, no slide. Rules
+feedback. Two maps, chosen in the menu: the range, and a village street
+where the player is one of four west soldiers against four east ones
+(health, death and respawn for everyone). Desktop only (pointer lock).
+No vehicles, no slide. Rules
 decided with the user are in `docs/design.md` (Chinese). Networking, if it
 comes, borrows the host-authority PeerJS layer from the Block Knight
 project (`E:\block-knight\net\`); the simulation is kept DOM-free for that.
@@ -26,13 +29,23 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   each the stock part, each with `set` (numbers replaced), `mul` (numbers
   scaled; `reload` scales both reload times), `shot` (another shot sound)
   and `flash` (merged over the gun's: a suppressor all but hides it, a
-  brake throws it sideways)), targets, `soldiers` (health, respawn, turn
+  brake throws it sideways)), targets, `hurt` (being hit and going down
+  as the player sees it: red edges, hit arcs, a soldier's shot heard by
+  distance, the view falling and greying), `soldiers` (health, respawn,
+  `regen`, `push` (how fast bodies on one spot part), turn
   rate, each side's guns, hit zones, the patrol, the range's four, the
   detail they are built at per quality, `anim` over BodyAnim's defaults),
+  `settings.map` (the map played, kept with the settings),
   the range layout (the outdoor
   lanes; `ground` patches, the concrete pad under the firing line; the
   indoor range `hall` behind a door in the right wall; the mod `bench` in
-  it), `graphics` (sun, sky, fog, shadow box, AO, bloom, colour grade,
+  it), `village` (the combat map, built by core/range.js: `bounds`,
+  `mirror` (everything not marked `one` built again turned half round,
+  sides swapped), `spawns.west`, `ground` patches, `houses` (walls, flat
+  roof, doors and windows, a parapet), `walls` with gates, `stairs`,
+  `boxes` (props by `look`: car and cab, truck, sandbags, well, stall,
+  crate, pole), orchard `trees`, the soldiers' patrols, `shadow` (the
+  sun's shadow box there) and `scenery` drawn round it), `graphics` (sun, sky, fog, shadow box, AO, bloom, colour grade,
   `indoor` lighting, the low/medium/high presets; `fx`: the muzzle flash's
   colours, glow and light, muzzle smoke, and `impacts`, one recipe per
   surface (by `look`, else `mat`; `base` inherits one) of emitters, flash
@@ -44,10 +57,16 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   return and each kind of sound's send), and `inspect`, the inspection
   every gun shares (its time, marks up / turn / turned / down, `cancel`,
   the time the gun takes to come back when cut short, and its foley).
-- `core/` the simulation, no DOM and no three.js. `range.js` boxes and ray
-  casts, `player.js` body and movement (and the lean, Q / E: `eye()`,
+- `core/` the simulation, no DOM and no three.js. `range.js` a map as
+  data: `build(cfg)` turns a map's config into boxes (walls cut round
+  openings, houses with their roof, parapet and floor patch, stairs as
+  steps, a gate an opening with no top; with `mirror`, each item turned
+  half round), `openings` (doors and windows, for the view, with their
+  house), `spawns` per side; ray casts and box tests, `player.js` body and movement (and the lean, Q / E: `eye()`,
   where bullets start, moves out with it; a wall holds it back,
-  `leanRoom`; sprinting stands it up), `weapons.js` the gun state machine
+  `leanRoom`; sprinting stands it up; a step that would bring it closer
+  into another living body it touches is undone, `shove` moves it
+  without going into a wall), `weapons.js` the gun state machine
   (idle / draw / holster / reload / shells / cycle / inspect; an
   inspection starts from idle at the hip, and a shot, aim, reload, sprint
   or switch cuts it short: phase out brings the gun back, then that
@@ -58,23 +77,35 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   applied by `resolve`; `equip` refits a slot at the bench and refills it),
   shotgun pellets,
   recoil applied to the look angles, scope sway and breath, `targets.js` dummies, steel, pop-ups and
-  the drill, `soldiers.js` the soldiers besides the player (AI now, players
-  online later): each its own Player body, Weapons arsenal, stats, random
+  the drill, `soldiers.js` every person in the world: the player is one
+  too, `world.me` (`human`: id 0, its view the world itself, so
+  world.player / arsenal / stats are its), the rest soldiers (AI now,
+  players online later), all in `world.units`; a `team` each (west 0,
+  east 1; -1 none, everyone's enemy: the player on the range), `foes`;
+  each its own Player body, Weapons arsenal, stats, random
   numbers and health, stepped through `view`, the world seen as its own
   (`Object.create(world, ...)` with its player, arsenal, stats, events and
   `actor`), so the player and gun code runs for it unchanged; its events
   go out into world.events with `actor` (its id), its shots carry `by`
   and pass itself; hit zones are boxes in its own frame
   (`soldiers.zones`, standing and crouched, moved by its lean), a ray
-  turned into that frame; `hit` (from the player or another soldier),
-  death, respawn where it started; a brain gives its input each step
-  (`patrol`: walk a path, stop and aim at the player, crouch or reload
-  now and then), `sim.js` steps it all (bullets: a gun with `pen` goes on
+  turned into that frame; `hit` (from the player or another soldier;
+  `lastHit` keeps who, the zone, the bullet's way, the gun and where it
+  came from), death (the input ignored while down), health back to full
+  (`regen`) after a while unhit, respawn after `soldiers.respawn` s where
+  it started, or at the spawn of its side free of bodies and farthest
+  from the nearest enemy, with a new body and its guns as fitted, full;
+  `separate` eases bodies on one spot apart; a brain gives its input each step
+  (`patrol`: walk a path, stop and aim at its enemy (the player if one,
+  else the nearest), crouch or reload now and then, step aside when stuck), `sim.js` steps it all (bullets: a gun with `pen` goes on
   through what it can pass, an impact with `exit` where it comes out;
   soldiers are hit by zone like targets, a hit event `kind: 'soldier'`
-  with `by` (0 the player);
-  `Sim.create(cfg, seed, parts, { soldiers })` starts (soldiers: false
-  leaves out the range's)
+  with `by` (0 the player), `target` (0 the player hit), `weapon` and
+  `from`; a bullet stops at a teammate of its shooter's, harmless (an
+  impact with look 'cloth');
+  `Sim.create(cfg, seed, parts, { map, side, soldiers })` starts on a map
+  of `Sim.MAPS` ('range', 'village'; the player's side there, west by
+  default; soldiers: false leaves out the map's)
   with the parts kept from last time, `Sim.equip` fits parts). One input
   object in, `world.events` out. Boxes carry a `look` (the surface they
   are drawn with) beside `mat` (what a bullet hits); a ray on the ground
@@ -123,7 +154,8 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   map baked from it, `post.js` the frame: world and view model each into
   a multisampled HDR target, then AO (world only), bloom, tone mapping
   and colour grading; `blend(k, look)` eases toward another look (AO
-  radius and intensity, vignette), e.g. a close-up; `compile` builds
+  radius and intensity, contrast, saturation, warmth, vignette), e.g. a
+  close-up or the grey view while down; `compile` builds
   every shader ahead, hidden ones too, so the first shot does not stall.
   `sdf.js` signed-distance shapes (spheres, round cones, ellipsoids,
   rounded boxes and extruded outlines, both bendable, planes and slabs)
@@ -180,7 +212,7 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   built once in workers at `soldiers.res` (per quality preset) and
   shared, each soldier its rig, a clone of its gun and a BodyAnim,
   posed from the simulation each frame, `event` for a soldier's own
-  events (a shot's kick), `guns.js` the six gun models at
+  events (a shot's kick), `reset` (another map), `guns.js` the six gun models at
   real size with their anchors (`kit()` builds a gun from parts:
   extrusions, lathes, knurling, rails, merged into one mesh per material;
   `o.warp` bends a shape, palm swells or a slant brake; the AKM's line of
@@ -208,14 +240,25 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   pistol's slide, T2 and holographic on a rail; the sight moves to the
   glass, the ADS eye stays where it was), with what each gun's
   `userData.fit` tells them,
-  `world_view.js` the range,
-  its ground patches, lights (and the muzzle flash's light on the world), shadow box and targets; the indoor range (lamps; the sky light
+  `world_view.js` the world: renderer, sky, sun, lights (and the muzzle
+  flash's light on the world) shared by every map, then `setMap(world)`
+  builds the map into a group of its own (the last one's thrown away;
+  materials of render/materials.js, marked `userData.shared`, kept):
+  the ground and its patches, the shadow box (a map's `shadow`), and for
+  the range its boxes, signs, scenery and targets; the indoor range (lamps; the sky light
   fades down by `indoor`, 0 outside to 1 inside, which also lights the
   view model, whose sun turns into a light from the lamps overhead) and
   the mod bench with its `display` stand and the spot on it, and
   `benchEnv`, a studio (grey room, softboxes) baked into an environment
   map for the gun on the stand to reflect (`surfaces`: the meshes
-  bullets mark), `fx.js` impacts by surface (concrete dust and
+  bullets mark, refilled in place; `targets` and `display` follow the
+  map), `village_view.js` the village: its blocks (walls, roofs, stairs)
+  merged by surface and block of the map with UVs in world metres, so a
+  wall cut round a window reads as one surface (square edges); the
+  props its boxes stand for, by look; frames, sills, shutters and door
+  leaves in the openings; the orchard; hills, woods and more houses
+  outside the walls; `materials.js` `village()` its plaster (three
+  washes, chipped to the brick), stone, roof and asphalt, `fx.js` impacts by surface (concrete dust and
   chips with a few sparks, dirt thrown up, wood splinters, sparks off
   steel, paint flakes, a hot point where it struck; sparks fly by the
   bullet's angle: square on a flat splash every way round, glancing a
@@ -247,14 +290,24 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   takes off the page), `char_viewer.js` (characters.html: both soldiers
   on a pad under the range's sky, orbit / pan / zoom, pose presets, hand
   presets and sliders, the hand's three parts coloured, bones,
-  wireframe, a walk in place), `hud.js`,
-  `settings.js` (also the fitted parts, kept in localStorage), `app.js`
+  wireframe, a walk in place), `hud.js` (also the player's health, red
+  at the edges for a hit and under `hurt.low`, arcs round the crosshair
+  toward where hits came from, the overlay while down: who, with what,
+  how far, a headshot, the countdown),
+  `settings.js` (also the fitted parts, kept in localStorage; `reset`
+  keeps the map), `app.js`
   (frame loop, events to effects (the shot: the flash, its light on the
   world, smoke from the muzzle as drawn; impacts), the foley clock:
   cues of `reload.foley` per reload kind or shell phase, `cycleFoley`
   for the bolt or pump after a shot and `inspect.foley`, anchored on the
   action's marks; an event with `actor` is a soldier's, handed to the
-  soldiers view, and only the player's own hits are marked; menu;
+  soldiers view (its shot heard from where it stands), and only the
+  player's own hits are marked; a hit on the player (`target` 0) its
+  hurt cue (`Sfx.hurt`); while the player is down the gun lowers, the eye
+  falls to the ground rolling the way the bullet went and the frame
+  greys (`hurt.down`), its `respawn` event puts the gun back; menu, with
+  the map (switching builds a new world there, keeping the parts, and
+  sets the view's map; the bench is the range's only);
   the mod bench: F near it unlocks the pointer, the camera moves from the
   eye to the stand, the gun on it turns about the screen's axes as it is
   dragged (any way round, a flick spins on), pivoted on its stock build's
@@ -267,7 +320,9 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   tries to lock the pointer; a browser refuses that on Esc after the
   player's own Esc, so the menu closes to a "click or press a key" hint).
 - `tests/` Node tests: `node --test tests/sim.test.cjs tests/anim.test.cjs tests/sfx.test.cjs tests/char.test.cjs`
-  (the simulation and its soldiers, the reload choreography against the
+  (the simulation and its soldiers, the player hit, down and up again,
+  health back, teammates stopping bullets, bodies not passing through
+  each other, the village built and walked, the reload choreography against the
   reload marks, the rendered sounds with the foley tables and the indoor
   room, and the character builder: the mesher, the skeleton, the hands'
   three parts, and the third-person body with three.js imported into
@@ -296,6 +351,7 @@ at one frame; `freeze(false)` resumes), `App.debug.fx` (the effects; `live`
 counts the particles),
 `App.debug.vm.placement` (tune a gun's hip/ADS placement live),
 `App.debug.post.targets` (the post-processing targets, to inspect a pass),
+`App.debug.map('village')` (another map, as the menu),
 `App.debug.openBench()`, `App.debug.fit('optic', 'holo')` (on the gun on
 the bench), `App.debug.closeBench()`, `App.debug.bench` (its state),
 `App.debug.soldiers` (the soldiers view: `ready`, `units` by id, each

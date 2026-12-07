@@ -89,8 +89,11 @@ const SoldiersView = (() => {
             if (e.type === 'shot') v.anim.fire();
         }
 
+        // Every soldier taken away (another map: its ids start again).
+        function reset() { for (const id of [...units.keys()]) remove(id); }
+
         return {
-            build, update, event,
+            build, update, event, reset,
             get ready() { return Characters.SIDES.every(s => made[s]); },
             get units() { return units; },
             stats

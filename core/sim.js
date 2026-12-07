@@ -3,6 +3,12 @@
 // out as `world.events`, cleared at the start of every step (a soldier's
 // own events carry `actor`, its id; the player's none).
 //
+// The player is a soldier too (world.me, see Soldiers): health, hit zones,
+// death and respawn; down, its input is ignored. A world is one map: the
+// range (gameConfig.range: targets, the range's soldiers, the player on no
+// team) or the village (gameConfig.village: west against east, the player
+// one of the west, the rest soldiers on their patrols).
+//
 // input: {
 //   move: { f, s }   forward and right, -1..1
 //   sprint, crouch, ads, fire   held states (the UI resolves toggles)
@@ -11,29 +17,46 @@
 //   slot   0..3 to switch, or -1;  cycle  +1 / -1 (wheel) or 0
 // }
 const Sim = (() => {
+    // The maps a world can be (keys of gameConfig).
+    const MAPS = ['range', 'village'];
+
     // fitted: attachments per gun ({ gunId: { slot: partId } }), see Weapons.
-    // o.soldiers: false leaves the range's soldiers out.
+    // o: { map: 'range' | 'village', side: the player's on the village
+    // ('west' | 'east'), soldiers: false leaves the map's soldiers out }.
     function create(cfg, seed = 1, fitted, o = {}) {
-        const map = Range.build(cfg.range);
+        const mapId = MAPS.includes(o.map) ? o.map : 'range', mc = cfg[mapId];
+        const map = Range.build(mc);
         const world = {
-            cfg, map, seed, time: 0, events: [], shots: [], rand: M.rng(seed),
-            player: Player.create(cfg.player, map.spawn),
-            arsenal: Weapons.create(cfg, fitted),
-            targets: Targets.create(cfg),
+            cfg, mapId, map, seed, time: 0, events: [], shots: [], rand: M.rng(seed),
+            player: null, arsenal: null,
+            targets: Targets.create(cfg, mc.targets || []),
             drill: Targets.newDrill(),
             stats: { shots: 0, hits: 0, heads: 0, kills: 0, lastTTK: -1, lastTTKShots: 0, lastKillDist: 0 },
-            soldiers: [], nextActor: 1
+            soldiers: [], units: [], nextActor: 1
         };
-        if (o.soldiers !== false)
-            for (const r of cfg.soldiers.range) {
-                const [x, z] = r.path[0];
-                Soldiers.create(world, { side: r.side, spawn: { x, z, yaw: 180 }, brain: Soldiers.patrol(r.path) });
-            }
+        if (mapId === 'range') {
+            world.me = Soldiers.human(world, { spawn: map.spawn, fitted });
+            if (o.soldiers !== false)
+                for (const r of cfg.soldiers.range) {
+                    const [x, z] = r.path[0];
+                    Soldiers.create(world, { side: r.side, spawn: { x, z, yaw: 180 }, brain: Soldiers.patrol(r.path) });
+                }
+        } else {
+            const side = o.side === 'east' ? 'east' : 'west';
+            world.me = Soldiers.human(world, { side, team: side === 'west' ? 0 : 1, spawn: map.spawns[side][0], spawns: map.spawns[side], fitted });
+            if (o.soldiers !== false)
+                for (const r of map.soldiers) {
+                    const [x, z] = r.path[0];
+                    Soldiers.create(world, { side: r.side, spawn: { x, z, yaw: r.side === 'west' ? 0 : 180 }, brain: Soldiers.patrol(r.path) });
+                }
+        }
+        // The unit the world itself is the view of: the player's shots carry it as `by`.
+        world.actor = world.me;
         return world;
     }
 
-    // Mouse look in degrees (dYaw > 0 turns left, dPitch > 0 looks up).
-    function look(world, dYaw, dPitch) { Player.look(world.player, world.cfg.player, dYaw, dPitch); }
+    // Mouse look in degrees (dYaw > 0 turns left, dPitch > 0 looks up); not while down.
+    function look(world, dYaw, dPitch) { if (world.me.alive) Player.look(world.player, world.cfg.player, dYaw, dPitch); }
     // Fit attachments to the gun in slot `idx` (the mod bench).
     function equip(world, idx, parts) { Weapons.equip(world, idx, parts); }
 
@@ -41,12 +64,9 @@ const Sim = (() => {
         dt = Math.min(dt, world.cfg.sim.maxFrame);
         world.events.length = 0;
         world.time += dt;
-        const p = world.player;
-        // Pulling the trigger ends a sprint (until the sprint key is let go).
-        if ((input.fire || input.firePressed) && p.sprinting) { p.sprintLock = true; world.events.push({ type: 'sprintCancel' }); }
-        Player.step(world, input, dt, Weapons.current(world).def, Weapons.adsEase(world));
-        Weapons.step(world, input, dt);
-        for (const u of world.soldiers) Soldiers.step(world, u, dt);
+        // The player first, on the input; then the soldiers on their brains.
+        for (const u of world.units) Soldiers.step(world, u, dt, u === world.me ? input : null);
+        Soldiers.separate(world, dt);
         resolveShots(world);
         Targets.step(world, dt);
     }
@@ -55,8 +75,10 @@ const Sim = (() => {
     // the same target add up into a single hit, so the target takes one blow
     // and the shooter sees one number. A gun with `pen` (game_config.js)
     // goes on through what it can pass, losing damage each time; it marks
-    // both sides (the exit an impact with exit: true). A soldier's bullets
-    // (shot.by) pass the soldier who fired them.
+    // both sides (the exit an impact with exit: true). A bullet passes the
+    // soldier who fired it (shot.by: the player's is world.me) and stops at
+    // a teammate of the shooter's, doing no harm (an impact with look
+    // 'cloth', no hit).
     const ZONE_RANK = { head: 3, body: 2, limb: 1, steel: 0 };
     function resolveShots(world) {
         const maxR = world.cfg.sim.maxRange, blows = new Map();
@@ -74,21 +96,23 @@ const Sim = (() => {
                         if (h && (!best || h.t < best.t)) { best = h; target = tg; zone = hb.zone; }
                     }
                 }
-                for (const u of world.soldiers) {
+                for (const u of world.units) {
                     if (!u.alive || u === by || passed.has(u)) continue;
                     const h = Soldiers.raycast(world, u, o, d, best ? best.t : left);
                     if (h && (!best || h.t < best.t)) { best = h; target = u; zone = h.zone; }
                 }
                 if (!best) { if (!s.pellet) s.ev.end = { x: o.x + d.x * left, y: o.y + d.y * left, z: o.z + d.z * left }; break; }
                 const point = { x: o.x + d.x * best.t, y: o.y + d.y * best.t, z: o.z + d.z * best.t }, dist = gone + best.t;
-                const mat = target ? target.kind : best.mat, look = target ? undefined : best.look, id = target ? target.id : -1;
+                const friend = !!(target && by && target.kind === 'soldier' && !Soldiers.foes(by, target));
+                const mat = target ? target.kind : best.mat, look = friend ? 'cloth' : target ? undefined : best.look, id = target ? target.id : -1;
                 if (!s.pellet) s.ev.end = point;
-                if (target) s.ev.hit = true;
                 world.events.push({ type: 'impact', point, normal: { x: best.nx, y: best.ny, z: best.nz }, dist, mat, look, target: id, zone, quiet: !!s.pellet });
+                if (friend) break;
+                if (target) s.ev.hit = true;
                 if (target) {
                     const key = (by ? by.id : 0) + ':' + s.group + ':' + target.kind + target.id, dmg = Weapons.damageAt(s.def, dist, zone, keep);
                     const b = blows.get(key);
-                    if (!b) blows.set(key, { target, zone, damage: dmg, point, dist, pellets: 1, through: n > 0, by, dir: d });
+                    if (!b) blows.set(key, { target, zone, damage: dmg, point, dist, pellets: 1, through: n > 0, by, dir: d, weapon: s.weapon, from: s.origin });
                     else {
                         b.damage += dmg; b.pellets++;
                         if (ZONE_RANK[zone] > ZONE_RANK[b.zone]) { b.zone = zone; b.point = point; }
@@ -107,9 +131,11 @@ const Sim = (() => {
             }
         }
         for (const b of blows.values()) {
+            // (A blow on one already down, from another pellet group, is dropped.)
+            if (b.target.kind === 'soldier' && !b.target.alive) continue;
             const e = b.target.kind === 'soldier'
-                ? Soldiers.hit(world, b.target, b.zone, b.damage, b.point, b.dist, b.through, b.by, b.dir)
-                : Targets.hit(world, b.target, b.zone, b.damage, b.point, b.dist, b.through);
+                ? Soldiers.hit(world, b.target, b.zone, b.damage, b.point, b.dist, b.through, b.by, b.dir, b.weapon, b.from)
+                : Targets.hit(world, b.target, b.zone, b.damage, b.point, b.dist, b.through, b.by);
             e.pellets = b.pellets;
         }
         world.shots.length = 0;
@@ -143,5 +169,5 @@ const Sim = (() => {
         return h && { t: h.out, n: { x: h.ox, y: h.oy, z: h.oz }, keep };
     }
 
-    return { create, look, equip, step };
+    return { MAPS, create, look, equip, step };
 })();

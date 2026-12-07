@@ -1,5 +1,6 @@
 // The shooter's body: look angles, walking, sprinting, crouching, jumping,
-// leaning round a corner and box collision. Look angles are degrees; yaw 0
+// leaning round a corner, and collision with boxes and with the other
+// bodies (world.units: none walks into another). Look angles are degrees; yaw 0
 // faces -z, yaw > 0 is turned left, pitch > 0 looks up.
 const Player = (() => {
     function create(cfg, spawn) {
@@ -86,8 +87,8 @@ const Player = (() => {
 
         // Horizontal move, one axis at a time, stepping up low boxes.
         const r = cfg.radius;
-        moveAxis(p, map, cfg, 'x', p.vx * dt, r);
-        moveAxis(p, map, cfg, 'z', p.vz * dt, r);
+        moveAxis(world, p, map, cfg, 'x', p.vx * dt, r);
+        moveAxis(world, p, map, cfg, 'z', p.vz * dt, r);
         p.x = M.clamp(p.x, map.bounds.x[0] + r, map.bounds.x[1] - r);
         p.z = M.clamp(p.z, map.bounds.z[0] + r, map.bounds.z[1] - r);
 
@@ -129,10 +130,16 @@ const Player = (() => {
         else if (p.lean) p.lean = Math.sign(p.lean) * Math.min(Math.abs(p.lean), leanRoom(p, map, cfg, Math.sign(p.lean)));
     }
 
-    function moveAxis(p, map, cfg, axis, delta, r) {
+    function moveAxis(world, p, map, cfg, axis, delta, r) {
         if (!delta) return;
         const old = p[axis];
         p[axis] += delta;
+        // Another body in the way stops this axis, as a wall would.
+        if (pressed(world, p, r, axis === 'x' ? old : p.x, axis === 'z' ? old : p.z)) {
+            p[axis] = old;
+            if (axis === 'x') p.vx = 0; else p.vz = 0;
+            return;
+        }
         const b = Range.overlaps(map, p.x, p.y + 0.001, p.z, r, p.height);
         if (!b) return;
         // Step up onto something low enough with room above it.
@@ -144,5 +151,35 @@ const Player = (() => {
         if (axis === 'x') p.vx = 0; else p.vz = 0;
     }
 
-    return { create, look, eye, leanRoom, step };
+    // Is body `p`, moved from (ox, oz), now closer into another living
+    // body (world.units, same radius) it overlaps? Moving apart is free,
+    // so bodies that ended up inside each other can still part.
+    function pressed(world, p, r, ox, oz) {
+        const us = world.units;
+        if (!us) return false;
+        const R = 2 * r;
+        for (const u of us) {
+            const q = u.body;
+            if (q === p || !u.alive || !q) continue;
+            if (p.y >= q.y + q.height || q.y >= p.y + p.height) continue;
+            const d2 = (p.x - q.x) ** 2 + (p.z - q.z) ** 2;
+            if (d2 < R * R && d2 < (ox - q.x) ** 2 + (oz - q.z) ** 2 - 1e-9) return true;
+        }
+        return false;
+    }
+    // Push body `p` by (dx, dz) unless that puts it into a box (each axis
+    // on its own) or out of the map.
+    function shove(p, map, cfg, dx, dz) {
+        const r = cfg.radius;
+        for (const [k, v] of [['x', dx], ['z', dz]]) {
+            if (!v) continue;
+            const old = p[k];
+            p[k] += v;
+            if (Range.overlaps(map, p.x, p.y + 0.001, p.z, r, p.height)) p[k] = old;
+        }
+        p.x = M.clamp(p.x, map.bounds.x[0] + r, map.bounds.x[1] - r);
+        p.z = M.clamp(p.z, map.bounds.z[0] + r, map.bounds.z[1] - r);
+    }
+
+    return { create, look, eye, leanRoom, step, shove };
 })();

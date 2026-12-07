@@ -937,3 +937,257 @@ test('the M700 goes through one soldier into the next, with less damage', () => 
     assert.ok(r[0].kill, 'the M700 kills with one shot to the body');
     assert.ok(r[1].damage < r[0].damage);
 });
+
+// ---- the player as a soldier ----
+vm.runInContext(`
+    // A soldier that keeps its aim on the player's chest (aiming down its
+    // sights) and fires while pull() says so.
+    function gunner(pull, y) {
+        return (w, u) => {
+            const p = u.body, pl = w.player, eye = Player.eye(p, gameConfig.player);
+            const dx = pl.x - eye.x, dz = pl.z - eye.z;
+            p.yaw = -Math.atan2(dx, -dz) / M.RAD;
+            p.pitch = Math.atan2(pl.y + (y || 1.25) - eye.y, Math.hypot(dx, dz)) / M.RAD;
+            const on = pull();
+            return Object.assign(Soldiers.idle(), { ads: true, fire: on, firePressed: on });
+        };
+    }
+    // The village with no soldiers but those asked for, gun \`id\` ready.
+    function inVillage(id, list) {
+        const w = Sim.create(gameConfig, 7, undefined, { map: 'village', soldiers: false });
+        const us = list.map(o => Soldiers.create(w, { side: o.side || 'east', spawn: { x: o.x, z: o.z, yaw: o.yaw === undefined ? 180 : o.yaw }, brain: o.brain }));
+        if (id) Sim.step(w, input({ slot: slotOf(id) }), DT);
+        for (let i = 0; i < 240; i++) Sim.step(w, input(), DT);
+        return { w, us };
+    }
+    // Put the player at (x, z) looking along yaw, pitch.
+    function place(w, x, z, yaw, pitch) {
+        const p = w.player;
+        p.x = x; p.z = z; p.vx = p.vz = 0; p.yaw = yaw || 0; p.pitch = pitch || 0;
+    }
+`, g);
+
+test('the player is a soldier: a soldier\'s bullet hits it by zone and takes its health', () => {
+    const r = run(`(() => {
+        let on = false;
+        // At the belly: higher, the arms are in front of the chest.
+        const { w, us } = withSoldiers('m4a1', [{ side: 'east', x: 0, z: -8, brain: gunner(() => on, 1.05) }]), u = us[0];
+        place(w, 0, 3);
+        for (let i = 0; i < 0.6 / DT; i++) Sim.step(w, input(), DT);
+        on = true; Sim.step(w, input(), DT); on = false;
+        const ev = w.events.slice();
+        return { me: { id: w.me.id, hp: w.me.hp, human: w.me.human, team: w.me.team }, isPlayer: w.me.body === w.player && w.me.arsenal === w.arsenal,
+            hit: ev.find(e => e.type === 'hit'), shot: ev.find(e => e.type === 'shot'), uid: u.id, eye: Player.eye(u.body, gameConfig.player),
+            player: { shots: w.stats.shots, hits: w.stats.hits }, own: u.stats.hits, units: w.units.map(q => q.id) };
+    })()`);
+    const akm = run(`gameConfig.weapons.akm`);
+    assert.ok(r.isPlayer && r.me.human && r.me.id === 0 && r.me.team === -1);
+    assert.deepStrictEqual(r.units, [0, r.uid]);
+    assert.ok(r.shot && r.shot.actor === r.uid);
+    assert.ok(r.hit && r.hit.target === 0 && r.hit.kind === 'soldier' && r.hit.by === r.uid, JSON.stringify(r.hit));
+    assert.strictEqual(r.hit.zone, 'body');
+    assert.strictEqual(r.hit.weapon, 'akm');
+    assert.ok(Math.hypot(r.hit.from.x - r.eye.x, r.hit.from.z - r.eye.z) < 0.05, 'from the shooter\'s eye');
+    assert.strictEqual(r.hit.damage, akm.damage);
+    assert.strictEqual(r.me.hp, 100 - akm.damage);
+    assert.deepStrictEqual(r.player, { shots: 0, hits: 0 });
+    assert.strictEqual(r.own, 1);
+});
+
+test('the player goes down when its health runs out, lies still, and stands up at its spawn with its gun and parts', () => {
+    const r = run(`(() => {
+        let on = false;
+        const { w } = withSoldiers('m4a1', [{ side: 'east', x: 0, z: -8, brain: gunner(() => on) }]);
+        Sim.equip(w, slotOf('m4a1'), { muzzle: 'supp' });
+        place(w, 0, 3);
+        const ev = [];
+        for (let i = 0; i < 3 / DT && w.me.alive; i++) {
+            on = i % 18 === 0;
+            Sim.step(w, input(), DT);
+            ev.push(...w.events);
+        }
+        on = false;
+        const kill = ev.filter(e => e.type === 'hit' && e.target === 0).pop();
+        const at = { x: w.player.x, z: w.player.z, yaw: w.player.yaw };
+        // Down: walking, turning and shooting do nothing.
+        const down = [];
+        Sim.look(w, 30, 10);
+        for (let i = 0; i < 1 / DT; i++) { Sim.step(w, input({ move: { f: 1, s: 0 }, fire: true, firePressed: i === 0 }), DT); down.push(...w.events); }
+        const still = { x: w.player.x, z: w.player.z, yaw: w.player.yaw, shots: down.filter(e => e.type === 'shot' && !e.actor).length };
+        const rest = hold(w, gameConfig.soldiers.respawn, {});
+        const back = rest.find(e => e.type === 'respawn' && !e.actor);
+        const cur = w.arsenal.slots[w.arsenal.cur];
+        return { kill, alive: w.me.alive, hp: w.me.hp, at, still, back: !!back,
+            pos: { x: w.player.x, z: w.player.z }, gun: cur.id, parts: cur.parts, mag: cur.mag, full: cur.def.mag,
+            same: w.me.body === w.player && w.me.arsenal === w.arsenal && w.me.stats === w.stats };
+    })()`);
+    assert.ok(r.kill && r.kill.kill, 'killed by a hit');
+    assert.deepStrictEqual([r.still.x, r.still.z, r.still.yaw], [r.at.x, r.at.z, r.at.yaw]);
+    assert.strictEqual(r.still.shots, 0);
+    assert.ok(r.back && r.alive && r.hp === 100);
+    const spawn = run(`gameConfig.range.spawn`);
+    assert.ok(Math.abs(r.pos.x - spawn.x) < 0.01 && Math.abs(r.pos.z - spawn.z) < 0.01, JSON.stringify(r.pos));
+    assert.strictEqual(r.gun, 'm4a1');
+    assert.strictEqual(r.parts.muzzle, 'supp');
+    assert.strictEqual(r.mag, r.full);
+    assert.ok(r.same);
+});
+
+test('health comes back to full after soldiers.regen.delay without a hit', () => {
+    const r = run(`(() => {
+        const { w, us } = withSoldiers('m4a1', [{ side: 'east', x: 0, z: -8 }]), u = us[0], R = gameConfig.soldiers.regen;
+        const hurt = q => Soldiers.hit(w, q, 'body', 60, { x: q.body.x, y: 1.2, z: q.body.z }, 10, false, q === u ? w.me : u, { x: 0, y: 0, z: 1 }, 'akm', { x: 0, y: 1.6, z: -8 });
+        hurt(w.me); hurt(u);
+        const at = [];
+        hold(w, R.delay - 0.1, {}); at.push([w.me.hp, u.hp]);
+        hold(w, 0.6, {}); at.push([w.me.hp, u.hp]);
+        hold(w, 3, {}); at.push([w.me.hp, u.hp]);
+        return { at, rate: R.rate };
+    })()`);
+    assert.deepStrictEqual(r.at[0], [40, 40]);
+    assert.ok(r.at[1][0] > 40 + r.rate * 0.4 && r.at[1][0] < 40 + r.rate * 0.6, String(r.at[1]));
+    assert.ok(Math.abs(r.at[1][1] - r.at[1][0]) < 1e-9);
+    assert.deepStrictEqual(r.at[2], [100, 100]);
+});
+
+test('a teammate stops a bullet and takes no harm; on the range the player shoots either side', () => {
+    const r = run(`(() => {
+        const out = {};
+        for (const id of ['m4a1', 'm700']) {
+            const { w, us } = inVillage(id, [{ side: 'west', x: -2, z: 16 }, { side: 'east', x: -2, z: 12 }]);
+            const aim = () => place(w, -2, 22, 0, Math.atan2(1.3 - 1.62, 6) / M.RAD);
+            const ev = fireOnce(w, aim);
+            out[id] = { imp: ev.filter(e => e.type === 'impact').map(e => ({ target: e.target, look: e.look })), hits: ev.filter(e => e.type === 'hit').length,
+                hp: us.map(u => u.hp), ids: us.map(u => u.id), team: w.me.team, side: w.me.side };
+        }
+        // A west soldier's shot at a west soldier in front stops there too.
+        let pull = false;
+        const { w, us } = inVillage(null, [{ side: 'west', x: -2, z: 16, yaw: 0, brain: () => Object.assign(Soldiers.idle(), { ads: true, fire: pull, firePressed: pull }) },
+            { side: 'west', x: -2, z: 12 }, { side: 'east', x: -2, z: 8 }]);
+        for (let i = 0; i < 0.6 / DT; i++) Sim.step(w, input(), DT);
+        pull = true; Sim.step(w, input(), DT); pull = false;
+        out.soldier = { imp: w.events.filter(e => e.type === 'impact').map(e => e.target), hits: w.events.filter(e => e.type === 'hit').length, hp: us.map(u => u.hp), ids: us.map(u => u.id) };
+        // The range: the player has no side; a west soldier takes the hit.
+        const R = withSoldiers('m4a1', [{ side: 'west', x: 15, z: -20 }]);
+        out.range = fireOnce(R.w, aimAt(R.w, { x: 15, z: -20 }, 1.3)).filter(e => e.type === 'hit').map(e => e.damage);
+        return out;
+    })()`);
+    for (const id of ['m4a1', 'm700']) {
+        const o = r[id];
+        assert.strictEqual(o.team, 0); assert.strictEqual(o.side, 'west');
+        assert.deepStrictEqual(o.imp, [{ target: o.ids[0], look: 'cloth' }], id + ': ' + JSON.stringify(o.imp));
+        assert.strictEqual(o.hits, 0);
+        assert.deepStrictEqual(o.hp, [100, 100]);
+    }
+    assert.deepStrictEqual(r.soldier.imp, [r.soldier.ids[1]]);
+    assert.strictEqual(r.soldier.hits, 0);
+    assert.deepStrictEqual(r.soldier.hp, [100, 100, 100]);
+    assert.strictEqual(r.range.length, 1);
+    assert.ok(r.range[0] > 0);
+});
+
+test('bodies do not walk through each other: the player and soldiers stop at a touch, and two on one spot part', () => {
+    const r = run(`(() => {
+        const R2 = 2 * gameConfig.player.radius;
+        // The player walks into a soldier standing in the way.
+        const a = withSoldiers(null, [{ side: 'east', x: 0, z: 0 }]);
+        place(a.w, 0, 3);
+        hold(a.w, 2, { move: { f: 1, s: 0 } });
+        const walked = Math.hypot(a.w.player.x - a.us[0].body.x, a.w.player.z - a.us[0].body.z);
+        // A soldier sprints into the player.
+        const b = withSoldiers(null, [{ side: 'east', x: 0, z: -1, yaw: 180, brain: () => Object.assign(Soldiers.idle(), { move: { f: 1, s: 0 }, sprint: true }) }]);
+        place(b.w, 0, 3);
+        hold(b.w, 2, {});
+        const pushed = { d: Math.hypot(b.w.player.x - b.us[0].body.x, b.w.player.z - b.us[0].body.z), z: b.w.player.z };
+        // Off to one side of it: slides past.
+        const c = withSoldiers(null, [{ side: 'east', x: 0, z: 0 }]);
+        place(c.w, 0.3, 3);
+        hold(c.w, 2, { move: { f: 1, s: 0.3 } });
+        // Two stood up on one spot.
+        const d = withSoldiers(null, [{ side: 'west', x: 5, z: 5 }, { side: 'east', x: 5, z: 5 }]);
+        hold(d.w, 1, {});
+        const parted = Math.hypot(d.us[0].body.x - d.us[1].body.x, d.us[0].body.z - d.us[1].body.z);
+        // A fallen one is no obstacle.
+        const e = withSoldiers(null, [{ side: 'east', x: 0, z: 0 }]);
+        e.us[0].alive = false;
+        place(e.w, 0, 3);
+        hold(e.w, 1, { move: { f: 1, s: 0 } });
+        return { R2, walked, pushed, slid: c.w.player.z, parted, over: e.w.player.z };
+    })()`);
+    assert.ok(r.walked >= r.R2 - 1e-6 && r.walked < r.R2 + 0.15, 'stopped at a touch: ' + r.walked);
+    assert.ok(r.pushed.d >= r.R2 - 1e-6 && Math.abs(r.pushed.z - 3) < 1e-6, JSON.stringify(r.pushed));
+    assert.ok(r.slid < -2, 'slid past: ' + r.slid);
+    assert.ok(r.parted > r.R2 - 0.01, 'parted: ' + r.parted);
+    assert.ok(r.over < -1, 'walked over the fallen: ' + r.over);
+});
+
+test('the village: west against east, the same from both ends, spawns and patrols clear of its walls', () => {
+    const r = run(`(() => {
+        const w = Sim.create(gameConfig, 7, undefined, { map: 'village' }), m = w.map;
+        const key = b => b.min.concat(b.max).map(v => Math.round(v * 1000)).join(',');
+        const keys = new Set(m.boxes.map(key));
+        const lone = m.boxes.filter(b => !keys.has(key({ min: [-b.max[0], b.min[1], -b.max[2]], max: [-b.min[0], b.max[1], -b.min[2]] }))).length;
+        const clear = (x, z) => !Range.overlaps(m, x, 0.001, z, gameConfig.player.radius, gameConfig.player.height) &&
+            x > m.bounds.x[0] && x < m.bounds.x[1] && z > m.bounds.z[0] && z < m.bounds.z[1];
+        const spawns = ['west', 'east'].map(s => m.spawns[s].every(p => clear(p.x, p.z)));
+        const paths = m.soldiers.every(s => s.path.every(([x, z]) => clear(x, z)));
+        const turned = m.spawns.east.every((p, i) => p.x === -m.spawns.west[i].x && p.z === -m.spawns.west[i].z && Math.abs(Math.abs(p.yaw - m.spawns.west[i].yaw) - 180) < 1e-9);
+        return { mapId: w.mapId, targets: w.targets.length, me: { side: w.me.side, team: w.me.team, yaw: w.player.yaw }, z: w.player.z,
+            sides: w.soldiers.map(u => u.side + u.team), lone, spawns, paths, turned, bounds: m.bounds,
+            whole: m.boxes.every(b => b.min.concat(b.max).every(Number.isFinite) && b.max.every((v, k) => v > b.min[k])) };
+    })()`);
+    assert.strictEqual(r.mapId, 'village');
+    assert.strictEqual(r.targets, 0);
+    assert.deepStrictEqual(r.me, { side: 'west', team: 0, yaw: 0 });
+    assert.ok(r.z > 30, 'the player stands up at the west end');
+    assert.deepStrictEqual(r.sides.sort(), ['east1', 'east1', 'east1', 'east1', 'west0', 'west0', 'west0']);
+    assert.strictEqual(r.lone, 0, 'every box has its twin turned half round');
+    assert.deepStrictEqual(r.spawns, [true, true]);
+    assert.ok(r.paths && r.turned);
+    assert.deepStrictEqual(r.bounds, { x: [-30, 30], z: [-40, 40] });
+    assert.ok(r.whole, 'every box has a size (a gate leaves none without a top)');
+});
+
+test('the village houses: in through a door, not a window; bullets through a window, not a wall; stairs up to a roof', () => {
+    const r = run(`(() => {
+        const { w } = inVillage('m4a1', []);
+        // House at x -14.5..-6, z 7..15: a door in its street wall at z 11,
+        // windows at 8.6 and 13.4 (a back door behind the first).
+        place(w, -4, 11, 90); hold(w, 1.5, { move: { f: 1, s: 0 } });
+        const door = w.player.x;
+        place(w, -4, 8.6, 90); hold(w, 1.5, { move: { f: 1, s: 0 } });
+        const sill = w.player.x;
+        const shoot = z => fireOnce(w, () => place(w, -3, z, 90, 0)).find(e => e.type === 'impact');
+        const win = shoot(13.4), wall = shoot(10);
+        // The back-row house with the roof: stairs up its back-lane side to the roof (3.25 m).
+        place(w, -20.4, 11.4, 0);
+        for (let i = 0; i < 4 / DT && w.player.z > 4.2; i++) Sim.step(w, input({ move: { f: 1, s: 0 } }), DT);
+        hold(w, 0.3, {});
+        const top = { y: w.player.y, z: w.player.z };
+        w.player.yaw = 90; hold(w, 1, { move: { f: 1, s: 0 } });
+        const roof = { x: w.player.x, y: w.player.y };
+        return { door, sill, win: win.point, wall: wall.point, top, roof };
+    })()`);
+    assert.ok(r.door < -8, 'in through the door: ' + r.door);
+    assert.ok(r.sill > -6, 'stopped by the sill: ' + r.sill);
+    assert.ok(Math.abs(r.win.x + 14.2) < 0.01, 'through the window to the far wall: ' + r.win.x);
+    assert.ok(Math.abs(r.wall.x + 6) < 0.01, 'stopped by the wall: ' + r.wall.x);
+    assert.ok(Math.abs(r.top.y - 3.25) < 1e-6, 'up the stairs: ' + JSON.stringify(r.top));
+    assert.ok(r.roof.x < -22 && Math.abs(r.roof.y - 3.25) < 1e-6, 'onto the roof: ' + JSON.stringify(r.roof));
+});
+
+test('the village soldiers walk their patrols without sticking, and the range is built as before', () => {
+    const r = run(`(() => {
+        const w = Sim.create(gameConfig, 7, undefined, { map: 'village' }), reach = gameConfig.soldiers.patrol.reach;
+        const paths = w.map.soldiers, got = paths.map(p => p.path.map(() => false));
+        for (let i = 0; i < 40 / DT; i++) {
+            Sim.step(w, input(), DT);
+            w.soldiers.forEach((u, k) => paths[k].path.forEach(([x, z], j) => { if (Math.hypot(u.body.x - x, u.body.z - z) < reach + 0.05) got[k][j] = true; }));
+        }
+        const inside = w.soldiers.filter(u => Range.overlaps(w.map, u.body.x, u.body.y + 0.01, u.body.z, gameConfig.player.radius - 0.02, 1)).length;
+        return { got, inside, range: Range.build(gameConfig.range).boxes.length, cfg: gameConfig.range.boxes.length };
+    })()`);
+    r.got.forEach((g, k) => assert.ok(g.every(Boolean), 'soldier ' + k + ' reached every point: ' + g));
+    assert.strictEqual(r.inside, 0);
+    assert.strictEqual(r.range, r.cfg);
+});

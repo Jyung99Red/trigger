@@ -78,6 +78,24 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0d10; col
 #ammo-mag.low { color: #ffd24a; }
 #ammo-mag.empty { color: #ff5a4a; }
 #ammo-res { font-size: 20px; color: rgba(255,255,255,0.6); margin-left: 6px; }
+/* Being hit: red at the edges; arcs round the crosshair toward where hits came from. */
+#hurt { position: absolute; inset: 0; opacity: 0;
+    background: radial-gradient(ellipse at 50% 50%, transparent 42%, rgba(150,0,0,0.5) 78%, rgba(100,0,0,0.85) 100%); }
+#dirs { position: absolute; left: 50%; top: 50%; }
+#dirs i { position: absolute; left: -112px; top: -112px; width: 224px; height: 224px; opacity: 0;
+    background: conic-gradient(from -20deg, rgba(255,60,40,0.95) 0deg 40deg, transparent 40deg 360deg);
+    -webkit-mask: radial-gradient(circle, transparent 0 98px, #000 99px 109px, transparent 110px);
+    mask: radial-gradient(circle, transparent 0 98px, #000 99px 109px, transparent 110px); }
+#health { position: absolute; left: 18px; bottom: 32px; display: flex; align-items: center; gap: 10px; text-shadow: 0 1px 3px #000; }
+#hp-bar { width: 180px; height: 8px; background: rgba(255,255,255,0.16); border-radius: 4px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.6); }
+#hp-fill { height: 100%; background: #ecebe6; transition: width 0.08s; }
+#health.low #hp-fill { background: #ff5a4a; }
+#health.low #hp-num { color: #ff7a6a; }
+#hp-num { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; min-width: 2.2em; }
+#down { position: absolute; left: 0; right: 0; top: 28%; text-align: center; text-shadow: 0 2px 6px #000; }
+#down .big { font-size: 46px; font-weight: 700; letter-spacing: 10px; color: #ff5a4a; }
+#down-by { font-size: 16px; margin-top: 8px; color: rgba(255,255,255,0.88); }
+#down-t { font-size: 14px; margin-top: 14px; color: rgba(255,255,255,0.6); font-variant-numeric: tabular-nums; }
 #fps { position: absolute; left: 18px; bottom: 12px; font-size: 11px; color: rgba(255,255,255,0.45); }
 #help { position: absolute; right: 22px; top: 16px; font-size: 12px; line-height: 1.8; text-align: right; color: rgba(255,255,255,0.75); text-shadow: 0 1px 2px #000; }
 
@@ -88,6 +106,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0d10; col
 #menu h1 { margin: 0; font-size: 44px; letter-spacing: 2px; }
 #menu h1 small { font-size: 18px; color: #ffd24a; letter-spacing: 6px; margin-left: 8px; }
 #menu .sub { color: rgba(255,255,255,0.6); margin: 4px 0 18px; }
+#menu .maps { display: flex; align-items: center; gap: 12px; margin: 0 0 16px; font-size: 14px; }
+#menu .maps .seg button { font-size: 14px; padding: 6px 18px; }
 #menu h2 { font-size: 15px; margin: 18px 0 8px; color: #ffd24a; font-weight: 600; }
 #menu .cols { display: grid; grid-template-columns: 1.2fr 1fr; gap: 32px; }
 @media (max-width: 720px) { #menu .cols { grid-template-columns: 1fr; } }

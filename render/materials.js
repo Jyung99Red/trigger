@@ -128,6 +128,96 @@ const Materials = (() => {
         }, { normal: 2 });
     }
 
+    // ---- the village ----
+
+    // Lime plaster over brick: trowel marks and stains, chipped here and
+    // there down to the brick (`chips`: how much, 0..1, less is more).
+    function plasterTex(o) {
+        const S = 512, s = o.seed;
+        const base = P.contrast(P.fbm(S, { period: 3, octaves: 6, seed: s + 1 }), 1.4);
+        const stain = P.fbm(S, { period: 2, octaves: 5, seed: s + 2 });
+        const trowel = P.fbm(S, { period: 16, periodY: 6, octaves: 3, seed: s + 3 });
+        const fine = P.fbm(S, { period: 128, octaves: 2, seed: s + 4 });
+        const chip = P.fbm(S, { period: 4, octaves: 5, seed: s + 5 });
+        const col = rgb(o.color), grime = rgb(0x6d5d48), brick = rgb(0x9a5a3c), mortar = rgb(0xb7ab98);
+        return P.surface(S, (x, y, i, out) => {
+            const c = P.smooth(o.chips, o.chips + 0.025, chip[i]);
+            // Bricks 44 x 14 px (about 22 x 7 cm at the tile), running bond.
+            const row = Math.floor(y / 16), by = y % 16, bx = (x + (row % 2) * 22) % 44;
+            const joint = Math.max(P.smooth(2, 0.5, Math.min(by, 16 - by)), P.smooth(2, 0.5, Math.min(bx, 44 - bx)));
+            let cc = mix3(col, grime, P.smooth(0.55, 0.85, stain[i]) * 0.35);
+            cc = mix3(cc, mix3(brick, mortar, joint), c);
+            put(out, cc, (0.9 + base[i] * 0.14 + (fine[i] - 0.5) * 0.08 + (trowel[i] - 0.5) * 0.06) * (1 - c * 0.1));
+            out.h = base[i] * 0.2 + trowel[i] * 0.25 + fine[i] * 0.15 - c * 0.6 - c * joint * 0.3;
+            out.rough = 0.9 + fine[i] * 0.08 - c * 0.05;
+        }, { normal: 4 });
+    }
+    // Coursed rubble stone: rows of stones of random length, each its own
+    // shade, rounded into deep mortar joints.
+    function stoneTex() {
+        const S = 512, R = P.rng(141), rows = [];
+        for (let y = 0; y < S;) {
+            let h = 40 + Math.floor(R() * 36);
+            if (S - y - h < 34) h = S - y;
+            const cuts = [];
+            for (let x = R() * 60, end = x + S; x < end; x += 50 + R() * 90) cuts.push(x);
+            rows.push({ y, h, cuts, tint: cuts.map(() => R()) });
+            y += h;
+        }
+        const noise = P.fbm(S, { period: 8, octaves: 5, seed: 142 }), fine = P.fbm(S, { period: 128, octaves: 2, seed: 143 });
+        const a = rgb(0x9c9078), b = rgb(0x7e7a70), mortar = rgb(0x8a8170);
+        return P.surface(S, (x, y, i, o) => {
+            const r = rows.find(q => y < q.y + q.h), c = r.cuts, n = c.length;
+            // The stone this pixel is on (the row's cuts go round the tile).
+            let k = n - 1, xx = x < c[0] ? x + S : x;
+            for (let j = 0; j < n - 1; j++) if (xx >= c[j] && xx < c[j + 1]) { k = j; break; }
+            const left = c[k], right = k < n - 1 ? c[k + 1] : c[0] + S;
+            const e = P.smooth(0, 9, Math.min(xx - left, right - xx, y - r.y, r.y + r.h - y));
+            put(o, mix3(mortar, mix3(a, b, r.tint[k]), e), 0.86 + noise[i] * 0.22 + (fine[i] - 0.5) * 0.1);
+            o.h = e * 0.6 + noise[i] * 0.25 + fine[i] * 0.15;
+            o.rough = 0.88 + fine[i] * 0.1;
+        }, { normal: 6 });
+    }
+    // Worn asphalt: dark binder, pale aggregate, hairline cracks, patches.
+    function asphaltTex() {
+        const S = 512, R = P.rng(151);
+        const base = P.fbm(S, { period: 4, octaves: 6, seed: 152 }), fine = P.fbm(S, { period: 256, octaves: 2, seed: 153 });
+        const crack = P.fbm(S, { period: 6, octaves: 4, seed: 154 }), patch = P.fbm(S, { period: 2, octaves: 3, seed: 155 });
+        const agg = new Float32Array(S * S);
+        for (let i = 0; i < 9000; i++) P.stamp(agg, S, R() * S, R() * S, 0.8 + R() * 1.2, 0.5 + R() * 0.5);
+        const a = rgb(0x47484a), b = rgb(0x5f6063), stone = rgb(0x8d8a84), tar = rgb(0x323335);
+        return P.surface(S, (x, y, i, o) => {
+            const cr = P.smooth(0.006, 0, Math.abs(crack[i] - 0.5)) * P.smooth(0.45, 0.6, patch[i]), pt = P.smooth(0.7, 0.74, patch[i]), ag = Math.min(1, agg[i]);
+            let c = mix3(a, b, base[i]);
+            c = mix3(mix3(c, stone, ag * 0.45), tar, pt * 0.4);
+            put(o, c, (0.9 + fine[i] * 0.2) * (1 - cr * 0.45));
+            o.h = base[i] * 0.2 + ag * 0.4 - cr * 0.6;
+            o.rough = 0.86 + fine[i] * 0.1 - pt * 0.15;
+        }, { normal: 4 });
+    }
+    let village = null;
+    // The village's surfaces (built the first time it is shown): plaster
+    // in three washes (plaster, ochre, white), stone, the roof slabs'
+    // concrete, asphalt; with the tile of each.
+    function villageSet() {
+        if (village) return village;
+        const std = t => new THREE.MeshStandardMaterial({ map: t.map, normalMap: t.normalMap, roughnessMap: t.roughnessMap, roughness: 1 });
+        const macro = macroTex(), mv = (m, s, k) => P.macroVariation(m, macro, s, k);
+        village = {
+            plaster: mv(std(plasterTex({ seed: 161, color: 0xc9b9a0, chips: 0.72 })), 1 / 9, 0.5),
+            ochre: mv(std(plasterTex({ seed: 171, color: 0xc6a271, chips: 0.7 })), 1 / 9, 0.5),
+            white: mv(std(plasterTex({ seed: 181, color: 0xd9d5cb, chips: 0.74 })), 1 / 9, 0.45),
+            stone: mv(std(stoneTex()), 1 / 12, 0.4),
+            roof: mv(std(concreteTex({ seed: 71, color: 0x8b857c, pits: 300, streaks: true })), 1 / 10, 0.5),
+            asphalt: mv(std(asphaltTex()), 1 / 30, 0.6),
+            tile: { plaster: 2.6, ochre: 2.6, white: 2.6, stone: 2.2, roof: 2.4, asphalt: 5 }
+        };
+        shared(village);
+        return village;
+    }
+    // Marks a set's materials as kept for good (a map's view, thrown away, leaves them).
+    const shared = set => { for (const k in set) if (set[k].isMaterial) set[k].userData.shared = true; };
+
     let world = null;
     // { ground, pad, concrete, wood, dirt } materials plus the tile of each;
     // indoors also paint (block walls), ceiling and floor (sealed concrete).
@@ -144,6 +234,7 @@ const Materials = (() => {
         const floor = P.macroVariation(std(concreteTex({ seed: 131, color: 0x8c8a85, pits: 120, seams: true, normal: 2 }), { roughness: 0.62 }), macro, 1 / 20, 0.5);
         world = { ground, concrete, pad, wood, dirt, paint, ceiling, floor,
             tile: { ground: 6, concrete: 2.4, pad: 4, wood: 1.2, dirt: 4, paint: 1.6, ceiling: 1.2, floor: 3 } };
+        shared(world);
         return world;
     }
 
@@ -400,5 +491,5 @@ const Materials = (() => {
         }));
     }
 
-    return { world: worldSet, gun, cloth, GUN_TILE, soldier, skin };
+    return { world: worldSet, village: villageSet, gun, cloth, GUN_TILE, soldier, skin };
 })();

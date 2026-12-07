@@ -17,8 +17,9 @@ const Targets = (() => {
     ];
     const PLATE_Y = 1.3, START_Y = 1.1;
 
-    function create(cfg) {
-        return cfg.range.targets.map((t, id) => ({
+    // list: the map's targets (range.targets by default; none elsewhere).
+    function create(cfg, list = cfg.range.targets) {
+        return list.map((t, id) => ({
             id, kind: t.kind, x: t.x, y: 0, z: -2.5 - t.d, d: t.d,
             size: t.size || 0.3, rail: t.rail || null, speed: t.speed || 0, dirX: 1,
             hp: cfg.targets.dummy.hp, maxHp: cfg.targets.dummy.hp,
@@ -43,10 +44,11 @@ const Targets = (() => {
 
     // A bullet landed on target `tg` in `zone`. Returns the hit event.
     // through: it came out of something first (a kill counts, but not
-    // another hit or head shot for the shot).
-    function hit(world, tg, zone, damage, point, dist, through = false) {
-        const now = world.time, st = world.stats;
-        const ev = { type: 'hit', target: tg.id, kind: tg.kind, zone, damage: 0, kill: false, point, dist, head: zone === 'head', through };
+    // another hit or head shot for the shot); by: the shooter (a unit; its
+    // tally counts the hit).
+    function hit(world, tg, zone, damage, point, dist, through = false, by = null) {
+        const now = world.time, st = by ? by.stats : world.stats;
+        const ev = { type: 'hit', target: tg.id, kind: tg.kind, zone, damage: 0, kill: false, point, dist, head: zone === 'head', through, by: by ? by.id : 0 };
         tg.hitSeq++; tg.lastZone = zone;
         if (!through) { st.hits++; if (zone === 'head') st.heads++; }
         if (tg.kind === 'dummy') {

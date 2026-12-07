@@ -12,20 +12,22 @@
 // the first fitted by default. A slot's `def` is the gun's numbers with its
 // fitted parts applied (resolve); `parts` says which are fitted.
 const Weapons = (() => {
-    // fitted: { gunId: { slot: partId } }, e.g. saved from an earlier visit.
-    function create(cfg, fitted = {}) {
+    // fitted: { gunId: { slot: partId } }, e.g. saved from an earlier visit;
+    // cur: the slot drawn first.
+    function create(cfg, fitted = {}, cur = 0) {
         const slots = cfg.loadout.map(id => {
             const parts = normParts(cfg.weapons[id], fitted[id]), def = resolve(cfg.weapons[id], parts);
             return { id, parts, def, mag: def.mag };
         });
+        cur = cur > 0 && cur < slots.length ? cur : 0;
         return {
-            slots, cur: 0, prev: 1,
-            action: { type: 'draw', t: 0, dur: slots[0].def.draw },
+            slots, cur, prev: cur ? 0 : 1,
+            action: { type: 'draw', t: 0, dur: slots[cur].def.draw },
             cooldown: 0, sprintBlock: 0, semiQueue: 0, emptyT: 0, shotId: 0,
             ads: 0, adsWant: false, bloom: 0,
             spray: { n: -1, last: -1e9, active: false, startPitch: 0, startYaw: 0, up: 0, side: 0 },
             kick: { p: 0, y: 0 }, rec: { p: 0, y: 0 },
-            sway: { p: 0, y: 0, t: 0 }, breath: { left: slots[0].def.breath || 0, gasp: 0, holding: false }
+            sway: { p: 0, y: 0, t: 0 }, breath: { left: slots[cur].def.breath || 0, gasp: 0, holding: false }
         };
     }
 
@@ -371,7 +373,7 @@ const Weapons = (() => {
                 const a2 = rnd() * Math.PI * 2, r2 = cone * Math.sqrt(rnd());
                 py += Math.cos(a2) * r2; pp += Math.sin(a2) * r2;
             }
-            world.shots.push({ origin, dir: M.dir(py, pp), def, ev, group, pellet: k, by: world.actor || null });
+            world.shots.push({ origin, dir: M.dir(py, pp), def, weapon: w.id, ev, group, pellet: k, by: world.actor || null });
         }
 
         // Recoil to the aim, applied over kickTime.

@@ -1,6 +1,7 @@
 // Start-up, the frame loop, turning simulation events into sound, effects
-// and animation, the start/pause menu with settings, and the mod bench in
-// the indoor range (fitting attachments).
+// and animation, the start/pause menu with settings and the map played on
+// (switching rebuilds the world), being hit, going down and standing up
+// again, and the mod bench in the indoor range (fitting attachments).
 const App = (() => {
     const cfg = gameConfig, D2R = Math.PI / 180;
     let world, view, fx, anim, vm, cam, post, soldiers, canvas, last = 0, playing = false;
@@ -20,7 +21,7 @@ const App = (() => {
     function start() {
         Settings.load();
         canvas = document.getElementById('game');
-        world = Sim.create(cfg, (Date.now() & 0xffff) + 1, Settings.parts());
+        world = Sim.create(cfg, (Date.now() & 0xffff) + 1, Settings.parts(), { map: Settings.get('map') });
         const G = cfg.graphics;
         view = WorldView.create(canvas, world);
         fx = Fx.create(view.scene, { fx: G.fx, sparkHdr: G.sparkHdr, tracerHdr: G.tracerHdr, surfaces: view.surfaces });
@@ -42,12 +43,31 @@ const App = (() => {
         Input.init(canvas, { onLockChange, onKey });
         Sfx.setVolume(Settings.get('volume'));
         preloadSounds();
-        Settings.onChange((k, v) => { if (k === 'volume') Sfx.setVolume(v); if (k === 'quality') applyQuality(v); });
+        Settings.onChange((k, v) => {
+            if (k === 'volume') Sfx.setVolume(v);
+            if (k === 'quality') applyQuality(v);
+            if (k === 'map' && v !== world.mapId) switchMap(v);
+        });
         buildMenu();
         initBench();
         window.addEventListener('resize', resize);
         applyQuality(Settings.get('quality'));
         requestAnimationFrame(frame);
+    }
+
+    // Another map: a new world on it (the guns' fitted parts kept), its view
+    // built, the old one's marks, soldiers and sounds in flight dropped.
+    function switchMap(id) {
+        if (bench) dropBench();
+        world = Sim.create(cfg, (Date.now() & 0xffff) + 1, Settings.parts(), { map: id });
+        view.setMap(world);
+        fx.decals.clear();
+        soldiers.reset();
+        const w = Weapons.current(world);
+        vm.setWeapon(w.def.kind, w.parts);
+        foley = null; tracerQueue.length = 0; smokeQueue.length = 0;
+        newBest = false; warmed = false;
+        Input.clearAds();
     }
 
     function resize() {
@@ -111,8 +131,11 @@ const App = (() => {
         if (fpsT >= 0.5) { fps = Math.round(fpsN / fpsT); fpsN = 0; fpsT = 0; }
 
         const A = world.arsenal, p = world.player, w = Weapons.current(world), def = w.def;
-        const adsE = Weapons.adsEase(world);
-        const scopeBlend = def.scope ? M.smooth(0.7, 1, A.ads) : adsE;
+        // Down: the gun lowers, the eye falls and rolls, the picture greys.
+        const me = world.me, HD = cfg.hurt.down, downT = me.alive ? -1 : me.deadT;
+        const lowerK = downT < 0 ? 0 : Math.min(1, downT / HD.lower), fallK = downT < 0 ? 0 : M.smooth(0, 1, downT / HD.fall);
+        const adsE = Weapons.adsEase(world) * (1 - lowerK);
+        const scopeBlend = def.scope ? M.smooth(0.7, 1, A.ads) * (1 - lowerK) : adsE;
         const vHip = hipVfov(), tHip = Math.tan(vHip * D2R / 2), tAds = tHip / def.adsZoom;
         const vfov = 2 * Math.atan(M.lerp(tHip, tAds, scopeBlend)) / D2R;
 
@@ -146,23 +169,28 @@ const App = (() => {
         const act = A.action;
         const curW = Weapons.current(world), cdef = curW.def;
         const stride = p.sprinting ? cfg.player.sprintStride : cfg.player.stride;
-        const stepRate = p.onGround ? Math.hypot(p.vx, p.vz) / stride : 0;
+        const stepRate = p.onGround && me.alive ? Math.hypot(p.vx, p.vz) / stride : 0;
         if (p.crouched !== prevCrouch) { anim.impulse('crouch', p.crouched ? 1 : -0.6); prevCrouch = p.crouched; }
         // A lean rolls the view (its top toward the side leaned to).
         const roll = -p.lean * cfg.player.lean.roll, turnRoll = roll - lastRoll;
         lastRoll = roll;
         const pose = anim.update(dt, {
-            ads: Weapons.adsEase(world), sprint: p.sprinting, stepRate, grounded: p.onGround, crouch: p.crouch,
+            ads: adsE, sprint: p.sprinting && me.alive, stepRate, grounded: p.onGround, crouch: p.crouch,
             strafe: strafeOf(p), turnYaw, turnPitch, turnRoll,
-            action: { type: act.type, p: act.dur ? Math.min(1, act.t / act.dur) : 0, dur: act.dur, kind: act.kind, marks: act.marks, phase: act.phase, from: act.from },
+            action: downT >= 0 ? { type: 'holster', p: lowerK, dur: HD.lower }
+                : { type: act.type, p: act.dur ? Math.min(1, act.t / act.dur) : 0, dur: act.dur, kind: act.kind, marks: act.marks, phase: act.phase, from: act.from },
             empty: curW.mag === 0, lockBack: !!cdef.lockBack, style: vm.style
         });
 
         const eye = Player.eye(p, cfg.player);
-        cam.update(dt, { x: eye.x, eyeY: eye.y, z: eye.z, yaw: p.yaw + A.sway.y, pitch: p.pitch + A.sway.p, roll, fov: vfov,
-            stepRate, grounded: p.onGround, sprint: p.sprinting, ads: adsE, pose });
+        // Falling the way the killing bullet went (a roll to the right: negative).
+        const hd = me.lastHit && me.lastHit.dir, yr = p.yaw * D2R;
+        const fallRoll = fallK && -(hd && Math.cos(yr) * hd.x - Math.sin(yr) * hd.z < 0 ? -1 : 1) * HD.roll * fallK;
+        cam.update(dt, { x: eye.x, eyeY: M.lerp(eye.y, p.y + HD.eye, fallK), z: eye.z, yaw: p.yaw + A.sway.y, pitch: p.pitch + A.sway.p, roll: roll + fallRoll, fov: vfov,
+            stepRate, grounded: p.onGround, sprint: p.sprinting && me.alive, ads: adsE, pose });
         const W = view.renderer.domElement.clientWidth || window.innerWidth, H = view.renderer.domElement.clientHeight || window.innerHeight;
         if (bench) benchView(dt, W / H);
+        else post.blend(downT < 0 ? 0 : M.smooth(0, 1, downT / HD.grey), HD.look);
         view.camera.updateMatrixWorld();
         view.update(world, dt);
         soldiers.update(world, dt);
@@ -175,8 +203,8 @@ const App = (() => {
         vm.setLighting({ dir: keyDir.toArray(keyArr), color: keyCol.set(G.sun.color).lerp(tmpCol.set(K.color), k), intensity: M.lerp(G.sun.intensity, K.intensity, k),
             envIntensity: M.lerp(G.gun.env, G.indoor.gunEnv, k), fill: M.lerp(G.gun.fill, G.indoor.gunFill, k) });
         vm.update(pose, dt, W / H, view.camera);
-        const scoped = cdef.scope ? M.smooth(0.82, 0.96, A.ads) : 0;
-        vm.visible = scoped < 0.98 && !(bench && bench.t > 0.02);
+        const scoped = cdef.scope ? M.smooth(0.82, 0.96, A.ads) * (1 - lowerK) : 0;
+        vm.visible = scoped < 0.98 && !(bench && bench.t > 0.02) && lowerK < 1;
 
         // Tracers and smoke start at the muzzle as seen on screen: on the
         // line through it from the eye (the gun is drawn with its own field
@@ -196,12 +224,13 @@ const App = (() => {
         const B = A.breath;
         Hud.update(dt, {
             spread: Weapons.spread(world), fov: vfov, h: H, ads: adsE, sprinting: p.sprinting,
-            lowered: act.type === 'holster' || act.type === 'draw' && act.t / act.dur < 0.6,
+            lowered: !me.alive || act.type === 'holster' || act.type === 'draw' && act.t / act.dur < 0.6,
             scope: scoped, breath: B.left, breathMax: cdef.breath || 0, holding: B.holding, gasp: B.gasp > 0,
             slot: A.cur, slots: A.slots.map(s => s.def.name.split(' ')[0]), name: cdef.name, mode: cdef.mode,
             mag: curW.mag, magSize: cdef.mag, reloading: act.type === 'reload' || act.type === 'shells',
             reloadP: act.type === 'shells' ? curW.mag / cdef.mag : act.dur ? act.t / act.dur : 0,
-            stats: world.stats, drill: world.drill, best, newBest, fps, raw: Input.raw,
+            stats: world.stats, drill: world.mapId === 'range' ? world.drill : null, best, newBest, fps, raw: Input.raw,
+            me: { hp: me.hp, maxHp: me.maxHp, alive: me.alive, x: p.x, z: p.z, yaw: p.yaw, by: me.alive ? '' : downBy(me), respawnIn: cfg.soldiers.respawn - me.deadT },
             prompt: resumeHint && !playing ? '点击画面或按任意键继续 · Esc 打开菜单' : playing && !bench && nearBench() ? '[F] 改装台' : '',
             project: pt => {
                 tmpV.set(pt.x, pt.y, pt.z).project(view.camera);
@@ -209,6 +238,33 @@ const App = (() => {
                 return { x: (tmpV.x * 0.5 + 0.5) * W, y: (-tmpV.y * 0.5 + 0.5) * H };
             }
         });
+    }
+
+    // Who put the player down: side, gun, distance, a headshot.
+    const SIDE = { west: '西方士兵', east: '东方士兵' };
+    function downBy(me) {
+        const h = me.lastHit;
+        if (!h) return '';
+        const by = world.units.find(u => u.id === h.by), gun = cfg.weapons[h.weapon];
+        const dist = h.from ? Math.round(Math.hypot(h.from.x - me.body.x, h.from.z - me.body.z)) : 0;
+        return ['被' + (by ? SIDE[by.side] : '流弹') + '击倒', gun ? gun.name : '', dist ? dist + ' 米' : '', h.zone === 'head' ? '爆头' : ''].filter(Boolean).join(' · ');
+    }
+    // A hit taken (e.target is the player): red at the edges, an arc toward
+    // where it came from, a thump; a kill ends aiming and the bench.
+    function hurt(e) {
+        const HC = cfg.hurt;
+        Hud.hurt(Math.min(HC.max, e.damage * HC.edge), e.from);
+        Sfx.hurt(e.kill ? 1 : Math.min(1, e.damage / 50));
+        if (e.kill) { Input.clearAds(); if (bench && bench.open) closeBench(); }
+    }
+    // A soldier's shot, heard from where it stands: quieter with distance,
+    // later by the speed of sound.
+    function farShot(e) {
+        const u = world.units.find(v => v.id === e.actor);
+        if (!u) return;
+        const def = Weapons.defOf(u.view, e.weapon), p = world.player, HC = cfg.hurt;
+        const d = Math.hypot(u.body.x - p.x, u.body.y - p.y, u.body.z - p.z);
+        if (def.shot) Sfx.play(def.shot, { room: 'shot', db: -HC.quiet * Math.log2(Math.max(1, d / HC.near)), delay: d / 343 });
     }
 
     // Sideways speed relative to the view, -1..1 (for the strafe lean).
@@ -282,8 +338,8 @@ const App = (() => {
     function handleEvents(events) {
         const eye = Player.eye(world.player, cfg.player);
         for (const e of events) {
-            // A soldier's own doings are its body's to show.
-            if (e.actor) { soldiers.event(e); continue; }
+            // A soldier's own doings are its body's to show (and its shots heard).
+            if (e.actor) { soldiers.event(e); if (e.type === 'shot') farShot(e); continue; }
             switch (e.type) {
                 case 'shot': {
                     // As fitted: a suppressor has its own shot and hardly any flash.
@@ -305,6 +361,7 @@ const App = (() => {
                     if (!e.quiet && !e.exit) Sfx.impact(e.mat, e.dist);
                     break;
                 case 'hit':
+                    if (e.kind === 'soldier' && e.target === world.me.id) { hurt(e); break; }
                     // Only the player's own hits are marked.
                     if (e.by) break;
                     if (e.kind === 'soldier') {
@@ -317,6 +374,13 @@ const App = (() => {
                         if (e.kind === 'dummy') Hud.damage(e.point, e.damage, e.head, e.kill);
                     } else Hud.hitmarker('steel', false);
                     break;
+                case 'respawn': {
+                    // Up again (where its side starts), with the gun it had.
+                    const w = Weapons.current(world);
+                    vm.setWeapon(w.def.kind, w.parts);
+                    Input.clearAds(); Input.clearLean();
+                    break;
+                }
                 case 'dry': Sfx.dry(); break;
                 case 'reload': Input.clearAds(); break;
                 case 'reloadCancel': if (foley) foley.cues.length = 0; break;
@@ -410,6 +474,19 @@ const App = (() => {
             }
         }
         render();
+        // The map: switching rebuilds the world there (ui: the map's notes).
+        const MAPS = [['range', '靶场'], ['village', '村庄街道']], seg = document.getElementById('map-seg');
+        function renderMaps() {
+            seg.innerHTML = '';
+            for (const [id, txt] of MAPS) {
+                const b = document.createElement('button'); b.type = 'button'; b.textContent = txt;
+                if (Settings.get('map') === id) b.className = 'on';
+                b.addEventListener('click', () => { Settings.set('map', id); renderMaps(); });
+                seg.appendChild(b);
+            }
+            for (const [id] of MAPS) document.getElementById('info-' + id).hidden = Settings.get('map') !== id;
+        }
+        renderMaps();
         document.getElementById('btn-play').addEventListener('click', () => { Sfx.unlock(); Input.lock(); });
         document.getElementById('btn-reset').addEventListener('click', () => { Settings.reset(); render(); });
         canvas.addEventListener('click', () => { if (!playing && !bench) { Sfx.unlock(); Input.lock(); } });
@@ -455,6 +532,7 @@ const App = (() => {
     const $ = id => document.getElementById(id);
 
     function nearBench() {
+        if (world.mapId !== 'range' || !world.me.alive) return false;
         const B = cfg.range.bench, p = world.player;
         const dx = M.clamp(p.x, B.x[0], B.x[1]) - p.x, dz = B.z[0] - p.z, d = Math.hypot(dx, dz), y = p.yaw * D2R;
         return dz > -0.05 && d < B.reach && (d < 0.3 || (-Math.sin(y) * dx - Math.cos(y) * dz) / d > 0.4);
@@ -492,6 +570,15 @@ const App = (() => {
             if (Input.locked() || (bench && bench.open)) return;
             showPause();
         }, 500);
+    }
+    // The bench gone at once (another map).
+    function dropBench() {
+        $('bench').hidden = true;
+        view.display.remove(spin);
+        if (bench.gun) { spin.remove(bench.gun); dropModel(bench.gun); }
+        bench = null;
+        post.blend(0, null);
+        Hud.show(true);
     }
     // A gun model built for the bench: its right side to the camera, its
     // surfaces reflecting the bench's softboxes (copies of the gun's
@@ -707,6 +794,8 @@ const App = (() => {
             // The mod bench without pointer lock: open it, fit a part, close it.
             openBench() { openBench(true); }, fit(slot, id) { if (bench) fitPart(slot, id); }, closeBench() { closeBench('stay'); },
             play() { playing = started = true; document.getElementById('menu').hidden = true; Sfx.unlock(); },
+            // Another map ('range' | 'village'), as the menu does.
+            map(id) { Settings.set('map', id); },
             hold(o) { debugHold = o; },
             once(o) { debugOnce = o; },
             look(dYaw, dPitch) { Sim.look(world, dYaw, dPitch); },
