@@ -470,6 +470,42 @@ test('shooting the red plate runs the drill and every pop-up gets its turn', () 
     assert.ok(r.time > 0);
 });
 
+test('a steel plate keeps the blow for its view: the damage, where it struck and the bullet\'s way, downrange', () => {
+    const r = run(`(() => {
+        const out = {};
+        for (const id of ['m4a1', 'm700', 'shotgun']) {
+            // 4 m in front of the indoor 10 m plate (the shotgun's pellets spread).
+            const w = ready(id), tg = w.targets.find(t => t.kind === 'steel' && t.d === 10), p = w.player;
+            const keep = () => {
+                p.x = tg.x; p.z = tg.z + 4; p.vx = p.vz = 0;
+                const eye = Player.eye(p, gameConfig.player);
+                p.yaw = 0; p.pitch = Math.atan2(Targets.PLATE_Y - eye.y, eye.z - tg.z) / M.RAD;
+            };
+            keep();
+            // Sights up first (the M700's hip spread is wide).
+            for (let i = 0; i < 120; i++) { Sim.step(w, input({ ads: true }), DT); keep(); }
+            let ev = null;
+            for (let i = 0; i < 6 && !ev; i++) {
+                Sim.step(w, input({ ads: true, firePressed: i === 0, fire: i === 0 }), DT);
+                ev = w.events.find(e => e.type === 'hit' && e.target === tg.id) || null;
+                keep();
+            }
+            out[id] = ev && { blow: ev.blow, kept: tg.lastBlow, dz: tg.lastDir.z, px: tg.lastPoint.x - tg.x, pellets: ev.pellets };
+        }
+        return out;
+    })()`);
+    for (const id in r) {
+        assert.ok(r[id], id + ' hit the plate');
+        assert.ok(r[id].blow > 0 && r[id].kept === r[id].blow, id + ' blow ' + JSON.stringify(r[id]));
+        // Fired from the line: the bullet goes downrange (-z), so the plate swings away.
+        assert.ok(r[id].dz < -0.9, id + ' way ' + r[id].dz);
+        assert.ok(Math.abs(r[id].px) < 0.3, id + ' where ' + r[id].px);
+    }
+    // A heavier blow from the M700; the shotgun's pellets add up into one.
+    assert.ok(r.m700.blow > r.m4a1.blow * 2);
+    assert.ok(r.shotgun.pellets > 1 && r.shotgun.blow > r.m4a1.blow);
+});
+
 test('the M700 cycles its bolt between shots and holds breath while scoped', () => {
     const r = run(`(() => {
         const w = ready('m700');

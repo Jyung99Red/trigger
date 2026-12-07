@@ -1,7 +1,8 @@
 // Keyboard and mouse under pointer lock (raw, unaccelerated mouse where the
 // browser allows it). Quick presses are latched until the next frame reads
 // them, so a click shorter than a frame still fires. Hold/toggle modes for
-// aim, sprint, crouch and lean come from Settings.
+// aim, sprint, crouch and lean come from Settings. On a touch screen the
+// on-screen controls (ui/touch.js) are merged in.
 const Input = (() => {
     const keys = new Set();
     const edge = { firePressed: false, jump: false, reload: false, swap: false, inspect: false, slot: -1, cycle: 0 };
@@ -9,7 +10,8 @@ const Input = (() => {
     let adsOn = false, sprintOn = false, crouchOn = false, wheelT = 0;
     // Lean: the side toggled on (toggle mode), or the last of Q / E pressed (held).
     let leanOn = 0, leanLast = 0;
-    let handlers = { onLockChange() {}, onKey() {} };
+    // scoped: whether the gun in hand has a scope (Shift holds breath there).
+    let handlers = { onLockChange() {}, onKey() {}, scoped: () => false };
 
     const locked = () => document.pointerLockElement === canvas;
 
@@ -33,7 +35,7 @@ const Input = (() => {
                 case 'Digit4': edge.slot = 3; break;
                 case 'Digit5': edge.slot = 4; break;
                 case 'Digit6': edge.slot = 5; break;
-                case 'ShiftLeft': case 'ShiftRight': if (Settings.get('sprintMode') === 'toggle') sprintOn = !sprintOn; break;
+                case 'ShiftLeft': case 'ShiftRight': shiftDown(); break;
                 case 'KeyC': if (Settings.get('crouchMode') === 'toggle') crouchOn = !crouchOn; break;
             }
             handlers.onKey(e.code);
@@ -51,7 +53,8 @@ const Input = (() => {
         document.addEventListener('mousedown', e => {
             if (!locked()) return;
             if (e.button === 0) { mouseL = true; edge.firePressed = true; }
-            if (e.button === 2) { mouseR = true; if (Settings.get('adsMode') === 'toggle') adsOn = !adsOn; }
+            // Aiming ends a toggled sprint.
+            if (e.button === 2) { mouseR = true; sprintOn = false; if (Settings.get('adsMode') === 'toggle') adsOn = !adsOn; }
         });
         document.addEventListener('mouseup', e => {
             if (e.button === 0) mouseL = false;
@@ -106,9 +109,17 @@ const Input = (() => {
             firePressed: edge.firePressed, jump: edge.jump, reload: edge.reload, swap: edge.swap, inspect: edge.inspect, slot: edge.slot, cycle: edge.cycle
         };
         edge.firePressed = edge.jump = edge.reload = edge.swap = edge.inspect = false; edge.slot = -1; edge.cycle = 0;
-        return inp;
+        // The on-screen controls of a touch screen (ui/touch.js).
+        return Touch.apply(inp);
     }
     function adsHeld() { return Settings.get('adsMode') === 'toggle' ? adsOn : mouseR; }
+    // Shift: in a scope, hold breath (held, whatever the sprint mode);
+    // otherwise sprint, which lets go of a toggled aim first.
+    function shiftDown() {
+        if (adsHeld() && handlers.scoped()) return;
+        if (adsOn) adsOn = false;
+        if (Settings.get('sprintMode') === 'toggle') sprintOn = !sprintOn;
+    }
     // -1 left, 0, 1 right; holding both, the one pressed last.
     function leanHeld() {
         if (Settings.get('leanMode') === 'toggle') return leanOn;
@@ -118,9 +129,9 @@ const Input = (() => {
 
     // The game ended a toggle (sprint cancelled by a shot, stood up to sprint, ...).
     function cancelSprint() { sprintOn = false; }
-    function clearCrouch() { crouchOn = false; }
-    function clearAds() { adsOn = false; }
-    function clearLean() { leanOn = 0; }
+    function clearCrouch() { crouchOn = false; Touch.clearCrouch(); }
+    function clearAds() { adsOn = false; Touch.clearAds(); }
+    function clearLean() { leanOn = 0; Touch.clearLean(); }
 
     return { init, lock, unlock, locked, takeLook, read, cancelSprint, clearCrouch, clearAds, clearLean, get raw() { return rawOk; } };
 })();

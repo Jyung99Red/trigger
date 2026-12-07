@@ -104,6 +104,37 @@ test('every sound renders finite, audible and the same for the same seed', () =>
     }
 });
 
+// Energy share of x over f Hz (filtered twice by a high-pass).
+const shareOver = (x, f) => { const y = filtered(x, 'high', f); let a = 0, b = 0; for (let i = 0; i < x.length; i++) { a += y[i] * y[i]; b += x[i] * x[i]; } return a / b; };
+const firstMs = (x, ms) => x.slice(0, Math.round(ms * 48));
+
+test('hit feedback has weight but carries on a small speaker: low-mid body, a mid tock, little hiss; a kill is heavier', () => {
+    for (const name of ['hitBody', 'hitHead', 'hitKill']) {
+        for (let seed = 1; seed <= cfg.audio.takes; seed++) {
+            const x = firstMs(Syn.render(name, 48000, seed), 150);
+            const mids = shareOver(x, 600), highs = shareOver(x, 4000);
+            // Audible on a phone: a good share over 600 Hz; not crisp: little over 4 kHz.
+            assert.ok(mids > 0.15, `${name} take ${seed}: ${(mids * 100).toFixed(0)}% over 600 Hz`);
+            assert.ok(highs < 0.12, `${name} take ${seed}: ${(highs * 100).toFixed(0)}% over 4 kHz`);
+        }
+    }
+    const body = firstMs(Syn.render('hitBody', 48000, 1), 150), kill = firstMs(Syn.render('hitKill', 48000, 1), 150);
+    assert.ok(1 - shareOver(kill, 250) > 1 - shareOver(body, 250), 'a kill has more low end');
+});
+
+test('a steel plate rings: a strike, many partials that beat, ringing on for over a second; the impacts are short', () => {
+    const x = Syn.render('steelRing', 48000, 1, true).dry, rms = (a, b) => { let e = 0; for (let i = a * 48; i < b * 48; i++) e += x[i] ** 2; return Math.sqrt(e / ((b - a) * 48)); };
+    assert.ok(rms(0, 30) > rms(300, 330) * 2, 'it falls away');
+    assert.ok(rms(1000, 1100) > rms(0, 30) / 100, 'still ringing at one second');
+    // Bright as struck steel is, not a single tone: energy over 1.5 kHz and under it.
+    const s = shareOver(firstMs(x, 200), 1500);
+    assert.ok(s > 0.4 && s < 0.95, 'over 1.5 kHz ' + s.toFixed(2));
+    for (const name of ['impactFlesh', 'impactDummy', 'impactBoard', 'impactWood', 'impactConcrete', 'impactDirt', 'impactSoft']) {
+        const d = Syn.render(name, 48000, 1, true).dry;
+        assert.ok(d.length < 48000 * 0.4, `${name} dry length ${d.length / 48000}`);
+    }
+});
+
 test('the outdoor rifle shots have only a short tail; their hall versions ring on for seconds', () => {
     const tail = (x, t) => { let e = 0; for (let i = Math.round(t * 48000); i < x.length; i++) e = Math.max(e, Math.abs(x[i])); return e; };
     for (const name of ['m4a1Shot', 'akmShot']) {

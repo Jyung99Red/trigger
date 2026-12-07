@@ -135,7 +135,7 @@ const Sim = (() => {
             if (b.target.kind === 'soldier' && !b.target.alive) continue;
             const e = b.target.kind === 'soldier'
                 ? Soldiers.hit(world, b.target, b.zone, b.damage, b.point, b.dist, b.through, b.by, b.dir, b.weapon, b.from)
-                : Targets.hit(world, b.target, b.zone, b.damage, b.point, b.dist, b.through, b.by);
+                : Targets.hit(world, b.target, b.zone, b.damage, b.point, b.dist, b.through, b.by, b.dir);
             e.pellets = b.pellets;
         }
         world.shots.length = 0;

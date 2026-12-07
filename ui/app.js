@@ -14,20 +14,36 @@ const App = (() => {
     // Tracers and muzzle smoke start at the muzzle as drawn, known once the
     // gun is posed for the frame.
     const tracerQueue = [], smokeQueue = [];
-    let warmed = false;
+    let warmed = false, firstFrame = null, ticks = 0;
     const tmpV = new THREE.Vector3(), tmpV2 = new THREE.Vector3(), tmpQ = new THREE.Quaternion(), bufSize = new THREE.Vector2();
     const keyDir = new THREE.Vector3(), keyArr = [0, 0, 0], keyCol = new THREE.Color(), tmpCol = new THREE.Color();
 
-    function start() {
+    // Start-up in steps, the page told what is under way between them
+    // (status(text)), resolving once the first frame can draw without a
+    // stall: textures and models, then every shader compiled in the
+    // background. The soldiers' layers build in workers meanwhile; their
+    // materials and meshes wait for the first frame.
+    async function start(status = () => {}) {
+        const step = async text => {
+            status(text);
+            // Let the text paint (or move on in a hidden tab).
+            await new Promise(r => { requestAnimationFrame(() => setTimeout(r, 0)); setTimeout(r, 100); });
+        };
         Settings.load();
         canvas = document.getElementById('game');
         world = Sim.create(cfg, (Date.now() & 0xffff) + 1, Settings.parts(), { map: Settings.get('map') });
         const G = cfg.graphics;
+        await step('正在生成场地…');
         view = WorldView.create(canvas, world);
-        fx = Fx.create(view.scene, { fx: G.fx, sparkHdr: G.sparkHdr, tracerHdr: G.tracerHdr, surfaces: view.surfaces });
-        // The soldiers build in workers meanwhile (their detail by the quality chosen at start).
-        soldiers = SoldiersView.create(view.scene, cfg, { res: cfg.soldiers.res[Settings.get('quality')] || cfg.soldiers.res.medium });
+        // The soldiers' detail by the quality chosen at start.
+        soldiers = SoldiersView.create(view.scene, cfg, {
+            res: cfg.soldiers.res[Settings.get('quality')] || cfg.soldiers.res.medium,
+            wait: new Promise(r => { firstFrame = r; }),
+            warm: objs => post.compileFor(objs, view.scene, view.camera)
+        });
         soldiers.build().catch(e => console.error('soldiers', e));
+        await step('正在准备特效和枪械…');
+        fx = Fx.create(view.scene, { fx: G.fx, sparkHdr: G.sparkHdr, tracerHdr: G.tracerHdr, surfaces: view.surfaces });
         anim = WeaponAnim.create();
         vm = Viewmodel.create({
             makeGun: Guns.make, flash: G.fx.flash,
@@ -40,7 +56,9 @@ const App = (() => {
         best = Settings.best();
         Hud.init();
         Hud.show(true);
-        Input.init(canvas, { onLockChange, onKey });
+        Input.init(canvas, { onLockChange, onKey, scoped: () => !!Weapons.current(world).def.scope });
+        // A touch screen: on-screen controls in place of the pointer lock.
+        Touch.init({ onPause: pauseTouch, onBench: () => { if (playing && !bench && nearBench()) openBench(); } });
         Sfx.setVolume(Settings.get('volume'));
         preloadSounds();
         Settings.onChange((k, v) => {
@@ -52,6 +70,13 @@ const App = (() => {
         initBench();
         window.addEventListener('resize', resize);
         applyQuality(Settings.get('quality'));
+        await step('正在编译着色器…');
+        await post.compileAsync(view.scene, view.camera, vm.scene, vm.camera);
+        // The first frame behind the loading text: what still compiles on
+        // first use (shadow maps; all of it where the browser cannot
+        // compile in the background) does so here.
+        last = performance.now();
+        tick(last);
         requestAnimationFrame(frame);
     }
 
@@ -110,6 +135,28 @@ const App = (() => {
         document.getElementById('menu-title-sub').textContent = '已暂停';
         pausedAt = performance.now(); resumeHint = false;
     }
+    // Touch screens: playing needs no pointer lock; the start button begins
+    // (full screen and held sideways where the browser allows), the pause
+    // button or leaving the page pauses.
+    function playTouch() {
+        playing = started = true;
+        document.getElementById('menu').hidden = true;
+        Sfx.unlock();
+        Hud.show(true); Touch.show(true);
+        Input.takeLook(); Touch.takeLook();
+        const de = document.documentElement;
+        if (!document.fullscreenElement && de.requestFullscreen) {
+            de.requestFullscreen({ navigationUI: 'hide' }).then(() => {
+                if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(() => {});
+            }).catch(() => {});
+        }
+    }
+    function pauseTouch() {
+        if (!playing || bench) return;
+        playing = false;
+        Touch.show(false);
+        showPause();
+    }
     function onKey(code) {
         if (code === 'KeyF' && !bench && nearBench()) openBench();
         if (code === 'KeyT') { const s = world.stats; s.shots = s.hits = s.heads = s.kills = 0; s.lastTTK = -1; }
@@ -145,7 +192,9 @@ const App = (() => {
             const { dx, dy } = Input.takeLook();
             // ADS sensitivity follows the zoom so the same mouse move sweeps the same part of the screen.
             const k = cfg.look.degPerCount * Settings.get('sens') * (Math.tan(vfov * D2R / 2) / tHip) * M.lerp(1, Settings.get('adsSens'), adsE);
-            turnYaw = -dx * k; turnPitch = -dy * k * (Settings.get('invertY') ? -1 : 1);
+            // A finger dragged: degrees per CSS pixel, matched to the zoom likewise.
+            const t = Touch.takeLook(), kt = cfg.touch.degPerPx * Settings.get('touchSens') * (Math.tan(vfov * D2R / 2) / tHip) * M.lerp(1, Settings.get('adsSens'), adsE);
+            turnYaw = -dx * k - t.dx * kt; turnPitch = (-dy * k - t.dy * kt) * (Settings.get('invertY') ? -1 : 1);
             Sim.look(world, turnYaw, turnPitch);
             const inp = Input.read();
             if (debugHold) Object.assign(inp, debugHold);
@@ -220,8 +269,12 @@ const App = (() => {
         // flash, particles, tracers), so the first shot does not stall.
         if (!warmed && vm.active) { post.compile(view.scene, view.camera, vm.scene, vm.camera); warmed = true; }
         post.render(view.scene, view.camera, vm.active ? vm.scene : null, vm.camera);
+        // The frame after that (shown, the loading text gone) lets the
+        // soldiers' materials and meshes start.
+        if (firstFrame && ++ticks >= 2) { setTimeout(firstFrame, 0); firstFrame = null; }
 
         const B = A.breath;
+        Touch.update({ scoped: scoped > 0.5 && !!cdef.breath, nearBench: playing && !bench && nearBench(), slot: A.cur, slots: A.slots.map(s => s.def.name.split(' ')[0]) });
         Hud.update(dt, {
             spread: Weapons.spread(world), fov: vfov, h: H, ads: adsE, sprinting: p.sprinting,
             lowered: !me.alive || act.type === 'holster' || act.type === 'draw' && act.t / act.dur < 0.6,
@@ -231,7 +284,7 @@ const App = (() => {
             reloadP: act.type === 'shells' ? curW.mag / cdef.mag : act.dur ? act.t / act.dur : 0,
             stats: world.stats, drill: world.mapId === 'range' ? world.drill : null, best, newBest, fps, raw: Input.raw,
             me: { hp: me.hp, maxHp: me.maxHp, alive: me.alive, x: p.x, z: p.z, yaw: p.yaw, by: me.alive ? '' : downBy(me), respawnIn: cfg.soldiers.respawn - me.deadT },
-            prompt: resumeHint && !playing ? '点击画面或按任意键继续 · Esc 打开菜单' : playing && !bench && nearBench() ? '[F] 改装台' : '',
+            prompt: resumeHint && !playing ? '点击画面或按任意键继续 · Esc 打开菜单' : playing && !bench && nearBench() && !Touch.on ? '[F] 改装台' : '',
             project: pt => {
                 tmpV.set(pt.x, pt.y, pt.z).project(view.camera);
                 if (tmpV.z > 1) return null;
@@ -285,8 +338,9 @@ const App = (() => {
             if (def.cycleFoley) for (const c of def.cycleFoley) names.push(c[2]);
         }
         for (const k in cfg.inspect.foley) for (const c of cfg.inspect.foley[k]) names.push(c[2]);
+        names.push('hitBody', 'hitHead', 'hitKill', 'steelRing', 'impactFlesh', 'impactDummy', 'impactBoard', 'impactWood', 'impactConcrete', 'impactDirt', 'impactSoft');
         const A = cfg.audio;
-        Sfx.preload(names, { level: A.synthLevel, takes: A.takes, pitch: A.pitch, room: A.room });
+        Sfx.preload(names, { level: A.synthLevel, takes: A.takes, pitch: A.pitch, room: A.room, hit: A.hit, impact: A.impact });
     }
 
     // Foley (game_config.js): cues [anchor, seconds from it, sound, dB] on
@@ -358,10 +412,15 @@ const App = (() => {
                 }
                 case 'impact':
                     fx.impact(e, eye);
-                    if (!e.quiet && !e.exit) Sfx.impact(e.mat, e.dist);
+                    // A plate rings from its hit (once a blow, pellets and all).
+                    if (!e.quiet && !e.exit && e.mat !== 'steel' && e.mat !== 'start') Sfx.impact(e.mat, e.dist, e.look);
                     break;
                 case 'hit':
                     if (e.kind === 'soldier' && e.target === world.me.id) { hurt(e); break; }
+                    if (e.kind === 'steel' || e.kind === 'start') {
+                        const tg = world.targets[e.target];
+                        Sfx.steel(e.dist, tg.size, e.blow / cfg.audio.impact.steel.ref);
+                    }
                     // Only the player's own hits are marked.
                     if (e.by) break;
                     if (e.kind === 'soldier') {
@@ -432,7 +491,8 @@ const App = (() => {
     // ---- menu ----
     function buildMenu() {
         const body = document.getElementById('settings-body');
-        const rows = [
+        let rows = [
+            ['touchSens', '触屏灵敏度', 'range', 0.3, 3, 0.05],
             ['sens', '鼠标灵敏度', 'range', 0.3, 8, 0.05],
             ['adsSens', '开镜灵敏度倍率', 'range', 0.3, 2, 0.05],
             ['fov', '视野 (水平)', 'range', 70, 120, 1],
@@ -445,6 +505,9 @@ const App = (() => {
             ['damageNumbers', '伤害数字', 'bool'],
             ['invertY', '反转 Y 轴', 'bool']
         ];
+        // Keys and mouse, or the touch screen's own (aim, crouch and lean are toggles there, sprint the stick).
+        const touchOnly = ['touchSens'], mouseOnly = ['sens', 'adsMode', 'sprintMode', 'crouchMode', 'leanMode'];
+        rows = rows.filter(r => !(Touch.on ? mouseOnly : touchOnly).includes(r[0]));
         const fmt = (k, v) => k === 'fov' ? v + '°' : k === 'volume' ? Math.round(v * 100) + '%' : (+v).toFixed(2);
         function render() {
             body.innerHTML = '';
@@ -487,9 +550,9 @@ const App = (() => {
             for (const [id] of MAPS) document.getElementById('info-' + id).hidden = Settings.get('map') !== id;
         }
         renderMaps();
-        document.getElementById('btn-play').addEventListener('click', () => { Sfx.unlock(); Input.lock(); });
+        document.getElementById('btn-play').addEventListener('click', () => { Sfx.unlock(); if (Touch.on) playTouch(); else Input.lock(); });
         document.getElementById('btn-reset').addEventListener('click', () => { Settings.reset(); render(); });
-        canvas.addEventListener('click', () => { if (!playing && !bench) { Sfx.unlock(); Input.lock(); } });
+        canvas.addEventListener('click', () => { if (!playing && !bench && !Touch.on) { Sfx.unlock(); Input.lock(); } });
         // Esc in the pause menu goes back to the game. A browser locks the
         // pointer on Esc only if the page unlocked it last (the bench), not
         // the player: otherwise the menu closes to a hint, and the next
@@ -550,7 +613,7 @@ const App = (() => {
         spin.quaternion.copy(bench.q);
         if (!keepLock) Input.unlock();
         Input.clearAds();
-        Hud.show(false);
+        Hud.show(false); Touch.show(false);
         $('bench').hidden = false;
         view.display.add(spin);
         showOnBench();
@@ -564,6 +627,8 @@ const App = (() => {
         $('bench').hidden = true;
         Hud.show(true);
         if (then !== 'play') return;
+        // A touch screen goes straight back to its controls.
+        if (Touch.on) { if (playing) Touch.show(true); return; }
         Sfx.unlock(); Input.lock();
         // Locking can be refused (too soon after unlocking, say): then pause.
         setTimeout(() => {
@@ -748,6 +813,10 @@ const App = (() => {
     }
     function initBench() {
         $('bench-close').addEventListener('click', () => closeBench());
+        if (Touch.on) {
+            $('bench-close').textContent = '完成';
+            document.querySelector('#bench .foot .dim').textContent = '拖动转枪 · 双指缩放';
+        }
         window.addEventListener('keydown', e => {
             if (!bench || !bench.open || Input.locked() || e.repeat || e.timeStamp <= bench.opened) return;
             if (e.code === 'KeyF' || e.code === 'Escape') { e.preventDefault(); closeBench(); }
@@ -756,15 +825,32 @@ const App = (() => {
         });
         // Dragging turns the gun about the screen's axes, as if held: across
         // about the screen's up, up and down about its right, all the way
-        // round either way. The last moves give the flick's spin.
+        // round either way. The last moves give the flick's spin. Mouse or
+        // finger (pointer events); two fingers pinch to zoom.
         const V = cfg.range.bench.view, up = new THREE.Vector3(), right = new THREE.Vector3(), dq = new THREE.Quaternion();
-        canvas.addEventListener('mousedown', e => {
-            if (!bench || !bench.open || Input.locked() || e.button !== 0) return;
-            bench.drag = { x: e.clientX, y: e.clientY, t: e.timeStamp };
+        const fingers = new Map();
+        let pinch = 0;
+        const spread = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+        canvas.addEventListener('pointerdown', e => {
+            if (!bench || !bench.open || Input.locked() || (e.pointerType === 'mouse' && e.button !== 0)) return;
+            fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+            try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* gone already */ }
+            if (fingers.size === 2) { bench.drag = null; pinch = spread(); return; }
+            if (fingers.size > 2) return;
+            bench.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp };
             bench.w.set(0, 0, 0);
         });
-        window.addEventListener('mousemove', e => {
-            if (!bench || !bench.drag) return;
+        window.addEventListener('pointermove', e => {
+            const f = fingers.get(e.pointerId);
+            if (f) { f.x = e.clientX; f.y = e.clientY; }
+            if (!bench) return;
+            if (fingers.size === 2 && f && pinch > 0) {
+                const d = spread();
+                bench.zoom = M.clamp(bench.zoom * d / pinch, V.zoom[0], V.zoom[1]);
+                pinch = d;
+                return;
+            }
+            if (!bench.drag || bench.drag.id !== e.pointerId) return;
             const d = bench.drag, ax = (e.clientX - d.x) * V.turn, ay = (e.clientY - d.y) * V.turn;
             const sec = Math.max(1 / 240, (e.timeStamp - d.t) / 1000);
             up.set(0, 1, 0).applyQuaternion(benchCam.quaternion);
@@ -773,13 +859,17 @@ const App = (() => {
             bench.w.lerp(tmpV2.copy(up).multiplyScalar(ax / sec).addScaledVector(right, ay / sec), 0.5);
             d.x = e.clientX; d.y = e.clientY; d.t = e.timeStamp;
         });
-        window.addEventListener('mouseup', e => {
-            if (!bench || !bench.drag) return;
+        const lift = e => {
+            if (!fingers.delete(e.pointerId)) return;
+            pinch = 0;
+            if (!bench || !bench.drag || bench.drag.id !== e.pointerId) return;
             // Held still before letting go: no spin.
             if (e.timeStamp - bench.drag.t > 80) bench.w.set(0, 0, 0);
             bench.w.clampLength(0, V.maxSpin);
             bench.drag = null;
-        });
+        };
+        window.addEventListener('pointerup', lift);
+        window.addEventListener('pointercancel', lift);
         canvas.addEventListener('wheel', e => { if (bench && bench.open) bench.zoom = M.clamp(bench.zoom * (e.deltaY > 0 ? 1 / V.zoomStep : V.zoomStep), V.zoom[0], V.zoom[1]); }, { passive: true });
     }
 

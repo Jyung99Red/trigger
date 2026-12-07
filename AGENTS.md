@@ -6,20 +6,24 @@ feel in the style of modern military shooters: recoil that moves the aim
 empty reloads, holster/draw weapon switching, sprint-out delay, hit
 feedback. Two maps, chosen in the menu: the range, and a village street
 where the player is one of four west soldiers against four east ones
-(health, death and respawn for everyone). Desktop only (pointer lock).
-No vehicles, no slide. Rules
+(health, death and respawn for everyone). Desktop (pointer lock) and
+touch screens (on-screen controls, `ui/touch.js`). No vehicles, no
+slide. Rules
 decided with the user are in `docs/design.md` (Chinese). Networking, if it
 comes, borrows the host-authority PeerJS layer from the Block Knight
 project (`E:\block-knight\net\`); the simulation is kept DOM-free for that.
 
 No bundler: `index.html` imports three.js (vendored, `vendor/three/`,
 0.186.1, MIT) as the global `THREE`, then loads plain global-scope scripts
-in the order listed there; each defines one global. Serve over http
+in the order listed there (all fetched at once by preload links, then run
+one by one); each defines one global. Serve over http
 (`Run-Game.bat`, or `python -m http.server 8450`); `file://` cannot load
 the module. `characters.html` (same server) is the character viewer: the
 two sides' soldiers (in the game they patrol lane 4 of the range).
 
-- `game_config.js` every tunable number: movement (and `lean`), each gun (fire rate,
+- `game_config.js` every tunable number: movement (and `lean`), `touch`
+  (the on-screen controls: look degrees per pixel, the stick, the
+  defaults that differ on a touch screen), each gun (fire rate,
   damage falloff, spread, recoil pattern, ADS, reload timings and marks,
   view kick, `flash` (the muzzle flash's look: size, flame length and
   width, petals, side `jets`, light, burning grains, smoke); `pen`
@@ -54,7 +58,9 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   `cool`), and a `decal`; `sparkPx`, `pelletSparks`)
   and `audio` (the synth sounds' level, takes and pitch spread; `room`,
   the indoor range's reverb: rt60 per band, early reflections, its
-  return and each kind of sound's send), and `inspect`, the inspection
+  return and each kind of sound's send; `hit`, the hit feedback's levels;
+  `impact`, a bullet striking downrange: level, fall with distance, the
+  air's lowpass, and the steel ring's own), and `inspect`, the inspection
   every gun shares (its time, marks up / turn / turned / down, `cancel`,
   the time the gun takes to come back when cut short, and its foley).
 - `core/` the simulation, no DOM and no three.js. `range.js` a map as
@@ -77,7 +83,9 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   applied by `resolve`; `equip` refits a slot at the bench and refills it),
   shotgun pellets,
   recoil applied to the look angles, scope sway and breath, `targets.js` dummies, steel, pop-ups and
-  the drill, `soldiers.js` every person in the world: the player is one
+  the drill (a hit keeps its blow on the target, `lastBlow`, `lastPoint`,
+  `lastDir`, for the view: a plate swings away), `soldiers.js` every
+  person in the world: the player is one
   too, `world.me` (`human`: id 0, its view the world itself, so
   world.player / arsenal / stats are its), the rest soldiers (AI now,
   players online later), all in `world.units`; a `team` each (west 0,
@@ -156,7 +164,10 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   and colour grading; `blend(k, look)` eases toward another look (AO
   radius and intensity, contrast, saturation, warmth, vignette), e.g. a
   close-up or the grey view while down; `compile` builds
-  every shader ahead, hidden ones too, so the first shot does not stall.
+  every shader ahead, hidden ones too, so the first shot does not stall;
+  `compileAsync` the same and the passes' own, in the background where
+  the browser links in parallel (KHR_parallel_shader_compile), a promise;
+  `compileFor(objects, scene, camera)` objects not drawn yet.
   `sdf.js` signed-distance shapes (spheres, round cones, ellipsoids,
   rounded boxes and extruded outlines, both bendable, planes and slabs)
   in groups that blend, carve, intersect, grow (`offset`), hollow
@@ -205,12 +216,15 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   cover with goggles, balaclava, black boots), every piece shaped from
   distance shapes over the anatomy and skinned to the bones under it, the
   headgear to the head; `layer(side, name)` one layer for
-  `Humanoid.build`, `make(side, { pool })` builds them all (in workers
-  about 6 s for both); each hand is three meshes: palm (with the glove's
+  `Humanoid.build`, `make(side, { pool, wait })` builds them all (in
+  workers about 6 s for both; the materials and meshes on the page wait
+  for `wait`); each hand is three meshes: palm (with the glove's
   cuff), fingers, thumb, `instance(made)` another soldier wearing the
   same meshes, `soldiers_view.js` the soldiers in the world: both sides
   built once in workers at `soldiers.res` (per quality preset) and
-  shared, each soldier its rig, a clone of its gun and a BodyAnim,
+  shared (the workers start with the game, the page's part after its
+  first frame; they show once their shaders are compiled, `warm`),
+  each soldier its rig, a clone of its gun and a BodyAnim,
   posed from the simulation each frame, `event` for a soldier's own
   events (a shot's kick), `reset` (another map), `guns.js` the six gun models at
   real size with their anchors (`kit()` builds a gun from parts:
@@ -245,7 +259,9 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   builds the map into a group of its own (the last one's thrown away;
   materials of render/materials.js, marked `userData.shared`, kept):
   the ground and its patches, the shadow box (a map's `shadow`), and for
-  the range its boxes, signs, scenery and targets; the indoor range (lamps; the sky light
+  the range its boxes, signs, scenery and the targets (a steel plate a
+  damped pendulum on its arm, `targets.steel`: a blow swings it away
+  along the bullet and, off its middle, twists it); the indoor range (lamps; the sky light
   fades down by `indoor`, 0 outside to 1 inside, which also lights the
   view model, whose sun turns into a light from the lamps overhead) and
   the mod bench with its `display` stand and the spot on it, and
@@ -270,14 +286,27 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   the bullet), muzzle smoke drifting on the wind, tracers.
 - `ui/` DOM and input: `input.js` pointer lock (raw input where offered)
   and latched presses (I inspects; F by the mod bench opens it; X the
-  last gun; Q / E lean, held or toggled by `leanMode`), `sfx.js` procedural sound (WebAudio; in the
+  last gun; Q / E lean, held or toggled by `leanMode`), merging in
+  `touch.js`, the touch screen's controls (on by a coarse pointer, or
+  `?touch=1` / `?touch=0`): a floating stick in the left part of the
+  screen (pushed forward past its ring, a sprint), the rest dragged to
+  look (the fire button too while held), buttons for fire, aim and crouch
+  (toggles), reload, jump, inspect and hold breath (scoped) on the right,
+  lean left / right (toggles) and a small fire button on the left, the
+  bench (in reach) and pause, the guns by name (no last-gun button); `apply` into the input, `takeLook` in CSS pixels, `sfx.js`
+  procedural sound (WebAudio; `play` takes a `rate` and a distance
+  lowpass `lp`; hit feedback `hitmark`, impacts by material and the steel
+  ring by size and blow, late by the speed of sound; in the
   indoor range, `setRoom(view.indoor)`, the sounds' outdoor tails fade
   out and their sends into a convolver with the room's response fade
   in), `sfx_synth.js`
   sounds built as sample arrays from recipes (pure maths, also runs in
   Node; the shots and foley of the pistol (G17), M4A1, AKM, MP5, M700
   and M870,
-  modelled on reference clips, and indoor-hall rifle shots kept as an
+  modelled on reference clips, the hit feedback (`hitBody`, `hitHead`,
+  `hitKill`: a padded knock with weight, a dull ring for a head), the
+  impacts per material and `steelRing`, a modal plate (free circular
+  plate modes, split pairs that beat), and indoor-hall rifle shots kept as an
   option, and suppressed shots for the G17, MP5, AKM, M4A1 and M700 (no
   reference; the rifles keep the bullet's crack); played
   by `sfx.js` from buffers rendered at unlock, `render(..., true)` giving
@@ -296,7 +325,11 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   how far, a headshot, the countdown),
   `settings.js` (also the fitted parts, kept in localStorage; `reset`
   keeps the map), `app.js`
-  (frame loop, events to effects (the shot: the flash, its light on the
+  (`start` in steps under the loading text: the range's textures, the
+  effects and guns, then every shader compiled in the background and the
+  first frame drawn before the text goes; frame loop; on a touch screen
+  the start button plays without the
+  pointer lock and the pause button pauses; events to effects (the shot: the flash, its light on the
   world, smoke from the muzzle as drawn; impacts), the foley clock:
   cues of `reload.foley` per reload kind or shell phase, `cycleFoley`
   for the bolt or pump after a shot and `inspect.foley`, anchored on the
@@ -310,7 +343,8 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   sets the view's map; the bench is the range's only);
   the mod bench: F near it unlocks the pointer, the camera moves from the
   eye to the stand, the gun on it turns about the screen's axes as it is
-  dragged (any way round, a flick spins on), pivoted on its stock build's
+  dragged, mouse or finger (any way round, a flick spins on; two fingers
+  pinch to zoom), pivoted on its stock build's
   middle so a part swap moves nothing, the view widening (eased) only for
   a longer gun (numbers in `range.bench.view`); the gun there wears
   copies of its materials reflecting `benchEnv`, and the frame eases to
@@ -323,8 +357,8 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   (the simulation and its soldiers, the player hit, down and up again,
   health back, teammates stopping bullets, bodies not passing through
   each other, the village built and walked, the reload choreography against the
-  reload marks, the rendered sounds with the foley tables and the indoor
-  room, and the character builder: the mesher, the skeleton, the hands'
+  reload marks, the rendered sounds with the foley tables, the indoor
+  room, the hit feedback's bands and the steel ring, and the character builder: the mesher, the skeleton, the hands'
   three parts, and the third-person body with three.js imported into
   Node: wrists on the grips, butt at the shoulder, eye on the sight line,
   feet on the ground, kneeling, the fall).
@@ -342,7 +376,8 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   for a new gun (find it, cut, time the reload, match the sounds, model,
   check) is `docs/reference.md`; follow it.
 
-Console helpers: `App.debug.play()` (play without pointer lock),
+Console helpers: `App.debug.play()` (play without pointer lock; `?touch=1`
+in the address for the touch controls on a desktop),
 `App.debug.hold({ ads: true, fire: true })`, `App.debug.hold({ lean: 1 })`, `App.debug.once({ slot: 2 })`,
 `App.debug.once({ inspect: true })`,
 `App.debug.run(seconds)` (step frames by hand, e.g. in a hidden tab),

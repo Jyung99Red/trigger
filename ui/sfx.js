@@ -1,7 +1,8 @@
 // Procedural sound with WebAudio, no sound files: layered gunshots (snap,
 // crack, body, low punch, mechanism, tail into an outdoor reverb with the
 // range walls' slap-back), reload and handling foley, footsteps, and hit
-// feedback. Sounds downrange arrive late, at the speed of sound. In the
+// feedback (rendered from recipes, as the shots: ui/sfx_synth.js). Sounds
+// downrange arrive late, at the speed of sound. In the
 // indoor range (setRoom) the outdoor tails fade out and each sound's send
 // into the room's reverb (SfxSynth.room, gameConfig.audio.room) fades in.
 const Sfx = (() => {
@@ -135,24 +136,32 @@ const Sfx = (() => {
         for (const n of names) if (SfxSynth.has(n) && !wanted.includes(n)) wanted.push(n);
         if (ctx) { buildRoom(); setTimeout(drain, 0); }
     }
-    // room: the sound's kind for the room's sends (audio.room.send).
-    function play(name, { db = 0, delay = 0, room = 'foley' } = {}) {
+    // room: the sound's kind for the room's sends (audio.room.send); rate:
+    // played that much faster (higher); lp: through a lowpass at that many
+    // Hz (a sound from far off, the air taking its highs).
+    function play(name, { db = 0, delay = 0, room = 'foley', rate = 1, lp = 0 } = {}) {
         if (!ready() || !SfxSynth.has(name)) return;
         const list = takes[name] && takes[name].length ? takes[name] : renderTake(name);
         const take = list[Math.floor(Math.random() * list.length)], t = ctx.currentTime + 0.003 + Math.max(0, delay);
-        const rate = syn.pitch ? 1 + (Math.random() * 2 - 1) * syn.pitch : 1, vol = syn.level * Math.pow(10, db / 20);
+        const r = rate * (syn.pitch ? 1 + (Math.random() * 2 - 1) * syn.pitch : 1), vol = syn.level * Math.pow(10, db / 20);
+        // Each part through its own lowpass (if any) into its gain.
+        const into = (node, gain) => {
+            if (!(lp && lp < 18000)) { node.connect(gain); return; }
+            const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = lp; f.Q.value = 0.6;
+            node.connect(f); f.connect(gain);
+        };
         const src = ctx.createBufferSource();
-        src.buffer = take.dry; src.playbackRate.value = rate;
+        src.buffer = take.dry; src.playbackRate.value = r;
         const g = ctx.createGain(); g.gain.value = vol;
-        src.connect(g); g.connect(master);
+        into(src, g); g.connect(master);
         send(g, room);
         src.start(t);
         // The outdoor tail, unless all the way indoors.
         if (take.tail && roomK < 0.999) {
             const ts = ctx.createBufferSource();
-            ts.buffer = take.tail; ts.playbackRate.value = rate;
+            ts.buffer = take.tail; ts.playbackRate.value = r;
             const tg = ctx.createGain(); tg.gain.value = vol;
-            ts.connect(tg); tg.connect(outdoor);
+            into(ts, tg); tg.connect(outdoor);
             ts.start(t);
         }
     }
@@ -331,22 +340,15 @@ const Sfx = (() => {
         noise(d, t, dur, { freq: kind === 'in' ? 1800 : 1200, q: 0.8, gain: 0.5, attack: dur * 0.4, sweep: kind === 'in' ? 2600 : 700 });
     }
 
-    // Hit feedback (the shooter's ears: no delay).
+    // Hit feedback (the shooter's ears: no delay, dry): a knock with weight
+    // (rendered, ui/sfx_synth.js), a dull ring over it for a head, heavier
+    // on a kill.
     function hitmark(zone, kill) {
         if (!ready()) return;
-        const t = ctx.currentTime, d = out(0.5, { room: 0 });
-        noise(d, t, 0.03, { freq: 3400, q: 3, gain: 0.55 });
-        tone(d, t, 0.04, { type: 'triangle', freq: 1800, gain: 0.12 });
-        if (zone === 'head') {
-            tone(d, t, 0.16, { freq: 2900, gain: 0.22 });
-            tone(d, t, 0.12, { freq: 4350, gain: 0.12 });
-        }
-        if (kill) {
-            tone(d, t + 0.02, 0.18, { freq: 110, to: 50, gain: 0.7 });
-            noise(d, t + 0.02, 0.12, { type: 'lowpass', freq: 900, gain: 0.5 });
-            tone(d, t + 0.05, 0.1, { freq: 980, gain: 0.16 });
-            tone(d, t + 0.12, 0.16, { freq: 1470, gain: 0.16 });
-        }
+        const H = syn.hit || {};
+        if (kill) play('hitKill', { db: H.kill || 0, room: 0 });
+        if (zone === 'head') play('hitHead', { db: (H.head || 0) + (kill ? -5 : 0), room: 0 });
+        else if (!kill) play('hitBody', { db: H.body || 0, room: 0 });
     }
     // Being hit: a dull thump through the body, heavier for k up to 1 (a kill).
     function hurt(k = 0.5) {
@@ -356,22 +358,31 @@ const Sfx = (() => {
         noise(d, t, 0.09, { type: 'lowpass', freq: 650, gain: 0.3 + 0.35 * k });
         noise(d, t, 0.025, { freq: 2400, q: 2, gain: 0.14 });
     }
-    // The sound of the bullet arriving, heard after dist / speed of sound.
-    function impact(mat, dist) {
+    // The sound of the bullet arriving, heard after dist / speed of sound,
+    // quieter (audio.impact.fall dB a doubling of distance past `near` m) and
+    // duller (lowpass) farther off. mat: what it struck; look: its surface
+    // (the indoor range's acoustic ceiling and baffles are soft).
+    const IMPACT = { soldier: 'impactFlesh', dummy: 'impactDummy', popup: 'impactBoard', wood: 'impactWood', concrete: 'impactConcrete', dirt: 'impactDirt' };
+    const farDb = (dist, I) => -I.fall * Math.log2(Math.max(1, dist / I.near));
+    const farLp = (dist, I) => I.air / (1 + dist / I.airDist);
+    function impact(mat, dist, look) {
         if (!ready()) return;
-        const t = ctx.currentTime + dist / SPEED_OF_SOUND, fall = Math.max(0, 1 - dist / 80);
-        if (mat === 'steel' || mat === 'start') {
-            const v = Math.max(0.12, 1 - dist / 260), d = out(0.55 * v, { rev: 0.4 });
-            for (const [f, g, dur] of [[1180, 0.5, 0.7], [2730, 0.3, 0.45], [4100, 0.2, 0.3], [6050, 0.1, 0.18]]) tone(d, t, dur, { freq: f * (0.98 + Math.random() * 0.04), gain: g, attack: 0.001 });
-            noise(d, t, 0.02, { type: 'highpass', freq: 4000, gain: 0.5 });
-            return;
-        }
-        if (fall <= 0) return;
-        const d = out(0.45 * fall);
-        if (mat === 'dummy') { noise(d, t, 0.06, { type: 'lowpass', freq: 700, gain: 0.8 }); tone(d, t, 0.05, { freq: 160, to: 80, gain: 0.4 }); }
-        else if (mat === 'wood' || mat === 'popup') { clack(d, t, 1300, 0.5, 0.04); noise(d, t, 0.05, { type: 'lowpass', freq: 1800, gain: 0.3 }); }
-        else if (mat === 'concrete') { noise(d, t, 0.05, { freq: 2600, q: 1.2, gain: 0.5 }); clack(d, t, 4200, 0.2, 0.02); }
-        else noise(d, t, 0.07, { type: 'lowpass', freq: 900, gain: 0.5 });
+        const I = syn.impact;
+        if (!I || dist > I.far) return;
+        const name = look === 'ceiling' || look === 'baffle' ? 'impactSoft' : IMPACT[mat] || 'impactDirt';
+        play(name, { db: I.db + farDb(dist, I), delay: dist / SPEED_OF_SOUND, room: 'world', lp: farLp(dist, I) });
+    }
+    // A steel plate struck: its ring, lower for a bigger plate (size, its
+    // half width; the rendered ring is a 0.25 m one), louder for a heavier
+    // blow (energy, the blow's damage over audio.impact.steel.ref; a shotgun's
+    // pellets add up), heard late and duller far off as above.
+    function steel(dist, size = 0.25, energy = 1) {
+        if (!ready()) return;
+        const I = syn.impact;
+        if (!I) return;
+        const S = I.steel, e = M.clamp(Math.log2(Math.max(1e-3, energy)) * S.energyDb, S.energyRange[0], S.energyRange[1]);
+        play('steelRing', { db: S.db + e + farDb(dist, I) * S.fall, delay: dist / SPEED_OF_SOUND, room: 'world',
+            rate: Math.pow(0.25 / size, S.sizePitch), lp: farLp(dist, I) });
     }
     function popup(up, dist) {
         if (!ready()) return;
@@ -386,5 +397,5 @@ const Sfx = (() => {
     }
     function ui() { beep(1400, 0.04, 0); }
 
-    return { get state() { return ctx ? ctx.state : 'none'; }, get room() { return roomK; }, unlock, setVolume, setRoom, preload, play, gun, dry, pump, shellIn, magOut, magIn, bolt, cycleBack, cycleFwd, holster, draw, ads, step, jump, land, breath, hitmark, hurt, impact, popup, beep, ui };
+    return { get state() { return ctx ? ctx.state : 'none'; }, get room() { return roomK; }, unlock, setVolume, setRoom, preload, play, gun, dry, pump, shellIn, magOut, magIn, bolt, cycleBack, cycleFwd, holster, draw, ads, step, jump, land, breath, hitmark, hurt, impact, steel, popup, beep, ui };
 })();

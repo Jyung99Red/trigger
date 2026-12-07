@@ -497,10 +497,25 @@ const WorldView = (() => {
                 const sign = textSprite(['开始训练', '射击红色钢板'], { w: 512, h: 200, size: 72, bg: '#c0392b', fg: '#fff', border: '#fff' });
                 sign.scale.setScalar(1.1); sign.position.set(0, top + 0.45, -0.05); root.add(sign);
             }
+            // A pendulum on its arm (targets.steel): a blow swings it away
+            // along the bullet (rotation.x > 0 takes the plate to -z,
+            // downrange) and, off its middle, twists it about the arm (the
+            // side struck going back).
+            const L = top - y, swing = { a: 0, w: 0 }, twist = { a: 0, w: 0 };
             view.update = (world, dt) => {
-                hitReact(view, 'steel');
-                stepSpring(view.flinch, 40, 1.6, dt); stepSpring(view.twist, 50, 2.5, dt);
-                hang.rotation.x = view.flinch.x; hang.rotation.y = view.twist.x;
+                const c = world.cfg.targets.steel;
+                if (hitReact(view, 'steel')) {
+                    const d = tg.lastDir, k = tg.lastBlow / c.ref, off = M.clamp((tg.lastPoint.x - tg.x) / s, -1, 1);
+                    swing.w -= d.z * c.swing * k;
+                    twist.w -= d.z * off * c.twist * k;
+                }
+                const n = Math.max(1, Math.ceil(dt * 240)), h = dt / n, max = c.max * Math.PI / 180;
+                for (let i = 0; i < n; i++) {
+                    swing.w += (-9.81 / L * Math.sin(swing.a) - c.damp * swing.w) * h; swing.a += swing.w * h;
+                    if (Math.abs(swing.a) > max) { swing.a = Math.sign(swing.a) * max; swing.w *= -0.3; }
+                    twist.w += (-c.twistK * twist.a - c.twistDamp * twist.w) * h; twist.a += twist.w * h;
+                }
+                hang.rotation.x = swing.a; hang.rotation.y = twist.a;
                 flashZones(view, zoneMats, dt);
             };
         } else if (tg.kind === 'popup') {
@@ -526,9 +541,11 @@ const WorldView = (() => {
         return view;
     }
 
+    // A new hit on the target since last frame: the struck part flashes and
+    // (a dummy) flinches. Whether there was one.
     function hitReact(view, kind) {
         const tg = view.tg;
-        if (tg.hitSeq === view.seq) return;
+        if (tg.hitSeq === view.seq) return false;
         view.seq = tg.hitSeq;
         view.flashT = 0.12; view.flashZone = tg.lastZone === 'steel' ? 'steel' : tg.lastZone;
         const side = Math.random() < 0.5 ? -1 : 1;
@@ -536,9 +553,8 @@ const WorldView = (() => {
             const k = tg.lastZone === 'head' ? 0.4 : tg.lastZone === 'body' ? 1 : 0.5;
             view.flinch.v -= 1.6 * k; view.twist.v += side * 1.4 * k;
             if (tg.lastZone === 'head') view.headSpring.v -= 4.5;
-        } else if (kind === 'steel') {
-            view.flinch.v -= 2.2; view.twist.v += side * 0.6;
         }
+        return true;
     }
     function flashZones(view, mats, dt) {
         view.flashT = Math.max(0, view.flashT - dt);
