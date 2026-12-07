@@ -25,25 +25,39 @@ const Procgen = (() => {
 
     // Periodic value noise summed over octaves. `period` lattice cells across
     // the tile on the first octave (`periodY` for a stretched pattern, such
-    // as wood grain), doubling each octave.
+    // as wood grain), doubling each octave. Each lattice row is interpolated
+    // along x once (columns' cells and weights tabled per octave) and the
+    // texel rows between two lattice rows blend those: the same sums, a few
+    // times faster.
     function fbm(size, o = {}) {
         const octaves = o.octaves || 5, gain = o.gain === undefined ? 0.5 : o.gain, rand = rng(o.seed || 1);
         const out = new Float32Array(size * size);
-        let amp = 1, total = 0, px = o.period || 4, py = o.periodY || px;
+        const X0 = new Int32Array(size), X1 = new Int32Array(size), SX = new Float64Array(size);
+        let A = new Float64Array(size), B = new Float64Array(size);
+        let amp = 1, total = 0, px = o.period || 4, py = o.periodY || px, L = null;
+        const lerpRow = (H, j) => {
+            const r = (j % py) * px;
+            for (let x = 0; x < size; x++) { const l0 = L[r + X0[x]]; H[x] = l0 + (L[r + X1[x]] - l0) * SX[x]; }
+        };
         for (let k = 0; k < octaves && px <= size && py <= size; k++) {
-            const L = new Float32Array(px * py);
+            L = new Float32Array(px * py);
             for (let i = 0; i < L.length; i++) L[i] = rand();
             const stx = px / size, sty = py / size;
+            for (let x = 0; x < size; x++) {
+                const fx = x * stx, ix = Math.floor(fx), tx = fx - ix;
+                X0[x] = ix % px; X1[x] = (ix + 1) % px; SX[x] = tx * tx * (3 - 2 * tx);
+            }
+            // A holds lattice row `cur`, B the next.
+            let cur = -2;
             for (let y = 0; y < size; y++) {
                 const fy = y * sty, iy = Math.floor(fy), ty = fy - iy, sy = ty * ty * (3 - 2 * ty);
-                const r0 = (iy % py) * px, r1 = ((iy + 1) % py) * px;
-                for (let x = 0; x < size; x++) {
-                    const fx = x * stx, ix = Math.floor(fx), tx = fx - ix, sx = tx * tx * (3 - 2 * tx);
-                    const x0 = ix % px, x1 = (ix + 1) % px;
-                    const a = L[r0 + x0] + (L[r0 + x1] - L[r0 + x0]) * sx;
-                    const b = L[r1 + x0] + (L[r1 + x1] - L[r1 + x0]) * sx;
-                    out[y * size + x] += (a + (b - a) * sy) * amp;
+                if (iy !== cur) {
+                    if (iy === cur + 1) { const t = A; A = B; B = t; lerpRow(B, iy + 1); }
+                    else { lerpRow(A, iy); lerpRow(B, iy + 1); }
+                    cur = iy;
                 }
+                const row = y * size;
+                for (let x = 0; x < size; x++) { const a = A[x]; out[row + x] += (a + (B[x] - a) * sy) * amp; }
             }
             total += amp; amp *= gain; px *= 2; py *= 2;
         }

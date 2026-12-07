@@ -112,18 +112,24 @@
         const fail = msg => { boot.textContent = '加载失败：' + msg; boot.style.color = '#ff8080'; };
         window.addEventListener('error', e => fail(`${e.message} (${e.filename?.split('/').pop()}:${e.lineno})`));
         try {
+            // Every script is fetched at once (they run one by one below, in order).
+            const v = Date.now(), url = src => `${src}?v=${v}`;
+            for (const src of scripts) {
+                const l = document.createElement('link');
+                l.rel = 'preload'; l.as = 'script'; l.href = url(src);
+                document.head.appendChild(l);
+            }
             window.THREE = await import('./vendor/three/three.module.min.js');
-            const v = Date.now();
             for (const src of scripts) {
                 await new Promise((resolve, reject) => {
                     const s = document.createElement('script');
                     // A file that cannot be fetched almost always means the local server stopped.
-                    s.src = `${src}?v=${v}`; s.onload = resolve;
+                    s.src = url(src); s.onload = resolve;
                     s.onerror = () => reject(new Error(`${src}（连不上本地服务：请确认 Run-Game.bat 的窗口还开着，然后按 Ctrl+F5 刷新）`));
                     document.body.appendChild(s);
                 });
             }
-            App.start();
+            await App.start(text => { boot.textContent = text; });
             boot.remove();
         } catch (e) { console.error(e); fail(e.message); }
     </script>

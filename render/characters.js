@@ -8,9 +8,9 @@
 //         a collar, closed magazine pouches and a groin flap, a round
 //         helmet in a camouflage cover with goggles on it, a knit
 //         balaclava, olive gloves, black leather boots, knee pads
-//   Characters.make(side, { res, pool }) -> Promise { root, rig, side, stats }
+//   Characters.make(side, { res, pool, wait }) -> Promise { root, rig, side, stats }
 //   (res: 1 full detail, 2 half; pool: Humanoid.pool, to build the layers
-//   in workers). Characters.layer(side, name) one layer for Humanoid.build,
+//   in workers; wait: a promise the work on the page waits for). Characters.layer(side, name) one layer for Humanoid.build,
 //   Characters.layerNames(side), Characters.SIDES.
 // Every piece is shaped from signed-distance primitives laid over the
 // anatomy, so it fits the body; cloth is skinned to the bones under it,
@@ -135,6 +135,13 @@ const Characters = (() => {
     // o.res: 1 full detail, 2 half.
     async function make(side, o = {}) {
         const t0 = performance.now(), q = o.res || 1;
+        // The layers start in the workers at once; the work on this thread
+        // (materials, meshes) waits for o.wait if given (the game's first
+        // frame), each side in a task of its own.
+        const jobs = o.pool ? layerNames(side).map(name => o.pool.run('Characters', [side, name, q])) : null;
+        // (A worker's error is taken up below, not while waiting.)
+        if (jobs) for (const j of jobs) j.catch(() => {});
+        if (o.wait) { await o.wait; await new Promise(r => setTimeout(r, 0)); }
         const { sk, A, J } = body(), rig = Humanoid.rig(sk), M = materials(side);
         eyes(rig, A, J);
         const place = (name, L, keys) => {
@@ -142,8 +149,8 @@ const Characters = (() => {
             for (const k in keys) mats[k] = M[keys[k]];
             rig.add(name, L, mats);
         };
-        if (o.pool) {
-            await Promise.all(layerNames(side).map(name => o.pool.run('Characters', [side, name, q]).then(L => place(name, L, L.materials))));
+        if (jobs) {
+            await Promise.all(layerNames(side).map((name, i) => jobs[i].then(L => place(name, L, L.materials))));
         } else {
             for (const name of layerNames(side)) {
                 await new Promise(r => setTimeout(r, 0));

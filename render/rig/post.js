@@ -18,6 +18,11 @@
 //   post.height   the world target's height in pixels (point sizes)
 //   post.compile(scene, camera, overlayScene, overlayCamera)   compile every
 //     material ahead, hidden ones too, so none compiles mid-game
+//   post.compileAsync(scene, camera, overlayScene, overlayCamera)   the same
+//     and the passes' own shaders, in the background where the browser
+//     compiles in parallel; a promise, resolved when all are ready
+//   post.compileFor(objects, scene, camera)   objects (hidden, or not added
+//     yet) as they will be drawn in the world scene, in the background
 const Post = (() => {
     const VERT = 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
 
@@ -278,8 +283,44 @@ const Post = (() => {
             renderer.setRenderTarget(rt);
         }
 
+        // The same in the background, resolving once every program is ready
+        // (linked in parallel where the browser offers
+        // KHR_parallel_shader_compile; else at once, as compile, the wait
+        // then on first use), and the passes' own materials too: start-up
+        // can show its progress and the first frame does not stall.
+        const parallel = () => renderer.extensions.has('KHR_parallel_shader_compile');
+        function compileAsync(scene, camera, over, overCam) {
+            if (!parallel()) { compile(scene, camera, over, overCam); return Promise.resolve(); }
+            const rt = renderer.getRenderTarget(), wait = [];
+            renderer.setRenderTarget(rtWorld); wait.push(renderer.compileAsync(scene, camera));
+            if (over) { renderer.setRenderTarget(rtOver); wait.push(renderer.compileAsync(over, overCam)); }
+            // Each pass into a target of its kind (only the last draws to the screen).
+            const passes = [[finalMat, null]];
+            if (o.ao) passes.push([aoMat, rtAo[0]], [blurX, rtAo[1]], [blurY, rtAo[0]]);
+            if (o.bloom && mips.length) passes.push([preMat, mips[0]], [downMat, mips[0]], [upMat, mips[0]]);
+            for (const [m, target] of passes) {
+                quad.material = m;
+                renderer.setRenderTarget(target);
+                wait.push(renderer.compileAsync(qScene, qCam));
+            }
+            renderer.setRenderTarget(rt);
+            return Promise.all(wait);
+        }
+        // Objects to be drawn in the world scene (hidden there, or not added
+        // yet), lit by its lights: compiled in the background.
+        function compileFor(objects, scene, camera) {
+            const rt = renderer.getRenderTarget(), wait = [];
+            renderer.setRenderTarget(rtWorld);
+            for (const ob of [].concat(objects)) {
+                if (parallel()) wait.push(renderer.compileAsync(ob, camera, scene));
+                else renderer.compile(ob, camera, scene);
+            }
+            renderer.setRenderTarget(rt);
+            return Promise.all(wait);
+        }
+
         return {
-            configure, setSize, blend, render, compile, get height() { return H; }, get width() { return W; },
+            configure, setSize, blend, render, compile, compileAsync, compileFor, get height() { return H; }, get width() { return W; },
             // The intermediate targets, for inspecting a pass while tuning.
             get targets() { return { world: rtWorld, over: rtOver, ao: rtAo[0], bloom: mips[0] }; }
         };

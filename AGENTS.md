@@ -12,7 +12,8 @@ project (`E:\block-knight\net\`); the simulation is kept DOM-free for that.
 
 No bundler: `index.html` imports three.js (vendored, `vendor/three/`,
 0.186.1, MIT) as the global `THREE`, then loads plain global-scope scripts
-in the order listed there; each defines one global. Serve over http
+in the order listed there (all fetched at once by preload links, then run
+one by one); each defines one global. Serve over http
 (`Run-Game.bat`, or `python -m http.server 8450`); `file://` cannot load
 the module. `characters.html` (same server) is the character viewer: the
 two sides' soldiers (in the game they patrol lane 4 of the range).
@@ -130,7 +131,10 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   a multisampled HDR target, then AO (world only), bloom, tone mapping
   and colour grading; `blend(k, look)` eases toward another look (AO
   radius and intensity, vignette), e.g. a close-up; `compile` builds
-  every shader ahead, hidden ones too, so the first shot does not stall.
+  every shader ahead, hidden ones too, so the first shot does not stall;
+  `compileAsync` the same and the passes' own, in the background where
+  the browser links in parallel (KHR_parallel_shader_compile), a promise;
+  `compileFor(objects, scene, camera)` objects not drawn yet.
   `sdf.js` signed-distance shapes (spheres, round cones, ellipsoids,
   rounded boxes and extruded outlines, both bendable, planes and slabs)
   in groups that blend, carve, intersect, grow (`offset`), hollow
@@ -179,12 +183,15 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   cover with goggles, balaclava, black boots), every piece shaped from
   distance shapes over the anatomy and skinned to the bones under it, the
   headgear to the head; `layer(side, name)` one layer for
-  `Humanoid.build`, `make(side, { pool })` builds them all (in workers
-  about 6 s for both); each hand is three meshes: palm (with the glove's
+  `Humanoid.build`, `make(side, { pool, wait })` builds them all (in
+  workers about 6 s for both; the materials and meshes on the page wait
+  for `wait`); each hand is three meshes: palm (with the glove's
   cuff), fingers, thumb, `instance(made)` another soldier wearing the
   same meshes, `soldiers_view.js` the soldiers in the world: both sides
   built once in workers at `soldiers.res` (per quality preset) and
-  shared, each soldier its rig, a clone of its gun and a BodyAnim,
+  shared (the workers start with the game, the page's part after its
+  first frame; they show once their shaders are compiled, `warm`),
+  each soldier its rig, a clone of its gun and a BodyAnim,
   posed from the simulation each frame, `event` for a soldier's own
   events (a shot's kick), `guns.js` the six gun models at
   real size with their anchors (`kit()` builds a gun from parts:
@@ -270,7 +277,10 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   presets and sliders, the hand's three parts coloured, bones,
   wireframe, a walk in place), `hud.js`,
   `settings.js` (also the fitted parts, kept in localStorage), `app.js`
-  (frame loop; on a touch screen the start button plays without the
+  (`start` in steps under the loading text: the range's textures, the
+  effects and guns, then every shader compiled in the background and the
+  first frame drawn before the text goes; frame loop; on a touch screen
+  the start button plays without the
   pointer lock and the pause button pauses; events to effects (the shot: the flash, its light on the
   world, smoke from the muzzle as drawn; impacts), the foley clock:
   cues of `reload.foley` per reload kind or shell phase, `cycleFoley`

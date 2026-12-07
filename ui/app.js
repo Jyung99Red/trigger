@@ -13,20 +13,36 @@ const App = (() => {
     // Tracers and muzzle smoke start at the muzzle as drawn, known once the
     // gun is posed for the frame.
     const tracerQueue = [], smokeQueue = [];
-    let warmed = false;
+    let warmed = false, firstFrame = null, ticks = 0;
     const tmpV = new THREE.Vector3(), tmpV2 = new THREE.Vector3(), tmpQ = new THREE.Quaternion(), bufSize = new THREE.Vector2();
     const keyDir = new THREE.Vector3(), keyArr = [0, 0, 0], keyCol = new THREE.Color(), tmpCol = new THREE.Color();
 
-    function start() {
+    // Start-up in steps, the page told what is under way between them
+    // (status(text)), resolving once the first frame can draw without a
+    // stall: textures and models, then every shader compiled in the
+    // background. The soldiers' layers build in workers meanwhile; their
+    // materials and meshes wait for the first frame.
+    async function start(status = () => {}) {
+        const step = async text => {
+            status(text);
+            // Let the text paint (or move on in a hidden tab).
+            await new Promise(r => { requestAnimationFrame(() => setTimeout(r, 0)); setTimeout(r, 100); });
+        };
         Settings.load();
         canvas = document.getElementById('game');
         world = Sim.create(cfg, (Date.now() & 0xffff) + 1, Settings.parts());
         const G = cfg.graphics;
+        await step('正在生成场地…');
         view = WorldView.create(canvas, world);
-        fx = Fx.create(view.scene, { fx: G.fx, sparkHdr: G.sparkHdr, tracerHdr: G.tracerHdr, surfaces: view.surfaces });
-        // The soldiers build in workers meanwhile (their detail by the quality chosen at start).
-        soldiers = SoldiersView.create(view.scene, cfg, { res: cfg.soldiers.res[Settings.get('quality')] || cfg.soldiers.res.medium });
+        // The soldiers' detail by the quality chosen at start.
+        soldiers = SoldiersView.create(view.scene, cfg, {
+            res: cfg.soldiers.res[Settings.get('quality')] || cfg.soldiers.res.medium,
+            wait: new Promise(r => { firstFrame = r; }),
+            warm: objs => post.compileFor(objs, view.scene, view.camera)
+        });
         soldiers.build().catch(e => console.error('soldiers', e));
+        await step('正在准备特效和枪械…');
+        fx = Fx.create(view.scene, { fx: G.fx, sparkHdr: G.sparkHdr, tracerHdr: G.tracerHdr, surfaces: view.surfaces });
         anim = WeaponAnim.create();
         vm = Viewmodel.create({
             makeGun: Guns.make, flash: G.fx.flash,
@@ -49,6 +65,13 @@ const App = (() => {
         initBench();
         window.addEventListener('resize', resize);
         applyQuality(Settings.get('quality'));
+        await step('正在编译着色器…');
+        await post.compileAsync(view.scene, view.camera, vm.scene, vm.camera);
+        // The first frame behind the loading text: what still compiles on
+        // first use (shadow maps; all of it where the browser cannot
+        // compile in the background) does so here.
+        last = performance.now();
+        tick(last);
         requestAnimationFrame(frame);
     }
 
@@ -218,6 +241,9 @@ const App = (() => {
         // flash, particles, tracers), so the first shot does not stall.
         if (!warmed && vm.active) { post.compile(view.scene, view.camera, vm.scene, vm.camera); warmed = true; }
         post.render(view.scene, view.camera, vm.active ? vm.scene : null, vm.camera);
+        // The frame after that (shown, the loading text gone) lets the
+        // soldiers' materials and meshes start.
+        if (firstFrame && ++ticks >= 2) { setTimeout(firstFrame, 0); firstFrame = null; }
 
         const B = A.breath;
         Touch.update({ scoped: scoped > 0.5 && !!cdef.breath, nearBench: playing && !bench && nearBench(), slot: A.cur, slots: A.slots.map(s => s.def.name.split(' ')[0]) });
