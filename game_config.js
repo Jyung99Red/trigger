@@ -34,9 +34,23 @@ const gameConfig = {
         fov: 95,            // horizontal at 16:9
         adsMode: 'hold', sprintMode: 'hold', crouchMode: 'toggle', leanMode: 'hold',
         volume: 0.8, damageNumbers: true, invertY: false,
-        quality: 'medium'   // key of graphics.quality
+        quality: 'medium',  // key of graphics.quality
+        touchSens: 1.0      // x touch.degPerPx
     },
     look: { degPerCount: 0.022, spikeCounts: 600 },
+    // Touch screens (ui/touch.js): degrees turned per CSS pixel dragged (x
+    // the touchSens setting; aiming, matched to the zoom as for the mouse).
+    // The stick: `radius` px; it starts where a thumb lands in the left
+    // `zone` of the screen (a fraction of its width), resting at `home`
+    // (fractions of the screen from its top left); `dead` (a fraction of
+    // the radius) does nothing; pushed forward past `sprint` radii, a
+    // sprint; a thumb past `follow` radii drags it along. `settings`: the
+    // defaults that differ on a touch screen.
+    touch: {
+        degPerPx: 0.16,
+        stick: { radius: 58, zone: 0.42, home: [0.15, 0.68], dead: 0.12, sprint: 1.2, follow: 1.6 },
+        settings: { quality: 'low', fov: 90 }
+    },
 
     // Picture: light, sky, post-processing. Colours are hex (sRGB); light
     // intensities in three.js units; the sun direction points at the sun.
@@ -683,6 +697,17 @@ const gameConfig = {
     // rendered, the foley sits under it as in the reference clip), takes of
     // each so repeats differ, and the random pitch spread per play.
     audio: { synthLevel: 0.38, takes: 3, pitch: 0.02,
+        // Hit feedback (ui/sfx.js hitmark: hitBody, hitHead, hitKill), dB each.
+        hit: { body: 0, head: 0, kill: 0 },
+        // A bullet striking something downrange (ui/sfx.js impact, steel):
+        // dB at the mix level; past `near` m, `fall` dB quieter for each
+        // doubling of the distance, unheard past `far` m; the air's lowpass
+        // air / (1 + dist / airDist) Hz. steel: the plate's ring, its own dB,
+        // falling off at a share (`fall`) of the others' rate (it carries),
+        // energyDb dB for each doubling of the blow's damage over `ref`
+        // (within energyRange), pitch (0.25 / size)^sizePitch.
+        impact: { db: 0, near: 6, fall: 4.5, far: 120, air: 20000, airDist: 40,
+            steel: { db: 2, fall: 0.5, ref: 30, energyDb: 2.5, energyRange: [-5, 3], sizePitch: 0.6 } },
         // The indoor range's room (SfxSynth.room, convolved in ui/sfx.js):
         // going in (view.indoor, 0 to 1) fades the sends up and the
         // outdoor tails baked into the shots out. From range.hall, 20 x 43
@@ -744,8 +769,14 @@ const gameConfig = {
     targets: {
         dummy: { hp: 100, regenDelay: 2.5, regenRate: 120, deadTime: 2.2, fallTime: 0.35, riseTime: 0.5 },
         popup: { riseTime: 0.15, fallTime: 0.2 },
-        // A plate rings again only after this long (one shot can hit twice).
-        steel: { ringGap: 0.05 },
+        // A hanging plate (render/world_view.js) is a pendulum on its arm
+        // (hinge to the plate's middle), swinging under gravity, slowed by
+        // `damp` (1/s). A blow sets it swinging away along the bullet,
+        // `swing` rad/s for each `ref` of the blow's damage (a shotgun's
+        // pellets add up), and twisting about its arm, `twist` rad/s a
+        // `ref` for a blow at its edge (none in its middle), the arm turning
+        // it back (`twistK`, 1/s², `twistDamp`, 1/s). Never past `max` degrees.
+        steel: { damp: 0.9, swing: 0.8, ref: 30, twist: 1.2, twistK: 60, twistDamp: 1.6, max: 55 },
         drill: { count: 8, countdown: 1.5, gap: 0.25 }
     },
 

@@ -14,6 +14,7 @@ const Hud = (() => {
             reload: $('reload-bar'), reloadFill: $('reload-fill'), hint: $('hint'), prompt: $('prompt'),
             stats: $('stats'), drill: $('drill'), fps: $('fps'), dmg: $('dmg-layer')
         };
+        if (Touch.on) el.breath.querySelector('span').textContent = '按住 屏息';
         for (let i = 0; i < 24; i++) {
             const d = document.createElement('div'); d.className = 'dmg'; el.dmg.appendChild(d);
             dmgPool.push({ d, t: 0, x: 0, y: 0, p: null });
@@ -64,7 +65,8 @@ const Hud = (() => {
         }
         el.reload.hidden = !s.reloading;
         if (s.reloading) el.reloadFill.style.width = (s.reloadP * 100).toFixed(1) + '%';
-        el.hint.textContent = !s.reloading && s.mag === 0 ? '换弹 [R]' : !s.reloading && s.mag <= s.magSize * 0.3 ? '弹药不足 [R]' : '';
+        const R = Touch.on ? '' : ' [R]';
+        el.hint.textContent = !s.reloading && s.mag === 0 ? '换弹' + R : !s.reloading && s.mag <= s.magSize * 0.3 ? '弹药不足' + R : '';
         el.hint.className = s.mag === 0 ? 'empty' : '';
         if (el.prompt.textContent !== s.prompt) el.prompt.textContent = s.prompt;
 

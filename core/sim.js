@@ -109,7 +109,7 @@ const Sim = (() => {
         for (const b of blows.values()) {
             const e = b.target.kind === 'soldier'
                 ? Soldiers.hit(world, b.target, b.zone, b.damage, b.point, b.dist, b.through, b.by, b.dir)
-                : Targets.hit(world, b.target, b.zone, b.damage, b.point, b.dist, b.through);
+                : Targets.hit(world, b.target, b.zone, b.damage, b.point, b.dist, b.through, b.dir);
             e.pellets = b.pellets;
         }
         world.shots.length = 0;

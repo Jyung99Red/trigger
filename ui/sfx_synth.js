@@ -5,7 +5,9 @@
 // A sound is a recipe: layers placed in time (seconds from its start),
 //   noise   filtered noise { at, type: lowpass | highpass | bandpass, f, q,
 //           attack, decay, gain, order (filter passes) }
-//   modes   struck metal, damped sines { at, modes: [[freq, decay, gain]] }
+//   modes   struck metal, damped sines { at, modes: [[freq, decay, gain]],
+//           attack, spread (each mode's pitch per take, a fraction),
+//           pitch (the whole layer's per take) }
 //   thump   a falling sine { at, f0, f1, sweep, decay, gain }
 // then optional drive (soft saturation keeping the peak, or setting it to
 // norm so every take is as loud: drive 2-3 adds bite; crest sets the
@@ -162,7 +164,173 @@ const SfxSynth = (() => {
         { k: 'noise', at: 0.004, type: 'bandpass', f: 2600, q: 0.5, attack: 0.004, decay: 0.03, gain: 0.6 },
         { k: 'modes', at: 0.002, modes: [[1650, 0.03, 0.01], [2950, 0.018, 0.006]] }
     ];
+    // A hanging steel plate's ring, modal: the modes of a free circular
+    // plate (ratios to its lowest, after Leissa), those not round the centre
+    // split in two a little apart (split, a fraction) so they beat and
+    // shimmer; the lowest rings `decay` s (to 1/e), higher ones shorter by
+    // (f0 / f)^fall; a hard strike's spectrum, rising to `bright` Hz and
+    // falling past it, with each mode's share varied.
+    const PLATE = [[1, 1], [1.73, 0], [2.33, 1], [3.91, 1], [4.11, 1], [6.3, 1], [6.71, 1], [7.34, 0], [8.93, 1], [10.07, 1],
+        [11.4, 1], [11.99, 1], [13.92, 1], [15.42, 1], [16.73, 0], [18.24, 1], [19.2, 1]];
+    function plateModes(f0, decay, fall, bright, split) {
+        const out = [];
+        PLATE.forEach(([r, pair], i) => {
+            const f = f0 * r, d = decay * Math.pow(f0 / f, fall), x = f / bright;
+            const g = (x < 1 ? Math.sqrt(x) : 1 / x) * (0.55 + 0.45 * ((i * 0.618) % 1));
+            if (pair) out.push([f * (1 - split), d, g * 0.62], [f * (1 + split), d * 0.92, g * 0.5]);
+            else out.push([f, d, g]);
+        });
+        return out;
+    }
+    // A plate 0.25 m across the middle (range targets' `size`); ui/sfx.js
+    // plays others faster or slower.
+    const STEEL = plateModes(330, 0.42, 0.35, 1700, 0.0016);
+    // Outdoors, what a bullet strikes downrange is heard with the range's
+    // own faint echoes and a short reverb.
+    const IMPACT_ROOM = { echoes: [[0.21, 0.14, 900], [0.48, 0.06, 600]], reverb: { rt60: 0.8, damp: 2200, mix: 0.16, hp: 200 } };
+
     const SOUNDS = {
+        // Hit feedback, heard by the shooter at once and dry (2026-12-07: the
+        // user found the old one, a 3.4 kHz tick and pure tones, cheap and
+        // too crisp). A padded knock with weight: a faint snap, a low-mid
+        // tock near 1.2 kHz, a body punch at 250-350 Hz and a short falling
+        // thump, driven to one level for every take.
+        hitBody: {
+            layers: [
+                { k: 'noise', at: 0, type: 'highpass', f: 2500, q: 0.7, attack: 0.0002, decay: 0.001, gain: 0.22 },
+                { k: 'noise', at: 0, type: 'bandpass', f: 2200, q: 1, attack: 0.0003, decay: 0.003, gain: 0.4 },
+                { k: 'noise', at: 0, type: 'bandpass', f: 1250, q: 1.1, attack: 0.0003, decay: 0.0045, gain: 1.5 },
+                { k: 'noise', at: 0.0005, type: 'bandpass', f: 330, q: 0.9, attack: 0.0008, decay: 0.016, gain: 2.2 },
+                { k: 'thump', at: 0.001, f0: 220, f1: 110, sweep: 0.012, decay: 0.02, gain: 0.3 },
+                { k: 'noise', at: 0.002, type: 'lowpass', f: 700, q: 0.7, attack: 0.002, decay: 0.02, gain: 0.35, order: 2 }
+            ],
+            drive: 1.8, norm: 0.75
+        },
+        // A head: the same knock, tighter, and a dull ring as off a helmet
+        // shell (a few inharmonic partials under 5 kHz, gone in a tenth of
+        // a second), not a beep.
+        hitHead: {
+            layers: [
+                { k: 'noise', at: 0, type: 'highpass', f: 2500, q: 0.7, attack: 0.0002, decay: 0.001, gain: 0.3 },
+                { k: 'noise', at: 0, type: 'bandpass', f: 1400, q: 1.1, attack: 0.0003, decay: 0.004, gain: 0.9 },
+                { k: 'noise', at: 0.0005, type: 'bandpass', f: 380, q: 0.9, attack: 0.0008, decay: 0.012, gain: 1.8 },
+                { k: 'thump', at: 0.001, f0: 230, f1: 110, sweep: 0.01, decay: 0.016, gain: 0.35 },
+                { k: 'modes', at: 0.0005, attack: 0.0004, spread: 0.012, modes: [[1720, 0.045, 0.16], [2680, 0.032, 0.11], [3930, 0.02, 0.07], [5250, 0.012, 0.04], [1745, 0.04, 0.08]] }
+            ],
+            drive: 1.6, norm: 0.85
+        },
+        // A kill: heavier and lower, with a second, softer knock after it.
+        hitKill: {
+            layers: [
+                { k: 'noise', at: 0, type: 'highpass', f: 2500, q: 0.7, attack: 0.0002, decay: 0.0012, gain: 0.28 },
+                { k: 'noise', at: 0, type: 'bandpass', f: 2000, q: 1, attack: 0.0003, decay: 0.004, gain: 0.45 },
+                { k: 'noise', at: 0, type: 'bandpass', f: 1000, q: 1, attack: 0.0003, decay: 0.007, gain: 2.8 },
+                { k: 'noise', at: 0.0005, type: 'bandpass', f: 320, q: 1, attack: 0.001, decay: 0.022, gain: 2.2 },
+                { k: 'thump', at: 0.001, f0: 200, f1: 80, sweep: 0.02, decay: 0.045, gain: 0.25 },
+                { k: 'noise', at: 0.003, type: 'lowpass', f: 450, q: 0.7, attack: 0.004, decay: 0.04, gain: 0.3, order: 2 },
+                { k: 'noise', at: 0.058, type: 'bandpass', f: 800, q: 1, attack: 0.0005, decay: 0.006, gain: 0.8 },
+                { k: 'noise', at: 0.058, type: 'bandpass', f: 1900, q: 1, attack: 0.0003, decay: 0.003, gain: 0.25 },
+                { k: 'thump', at: 0.058, f0: 150, f1: 75, sweep: 0.018, decay: 0.03, gain: 0.25 }
+            ],
+            drive: 2, norm: 1.05
+        },
+
+        // A bullet striking things downrange (ui/sfx.js plays them late by
+        // the distance, quieter and duller farther off). steelRing: a hard
+        // strike (lead splashing on armour plate), the plate's mass knocked
+        // (a low thunk), its ring (STEEL), then the plate rattling on its
+        // hook as it swings away and back.
+        steelRing: {
+            layers: [
+                { k: 'noise', at: 0, type: 'highpass', f: 3000, q: 0.7, attack: 0.0001, decay: 0.0009, gain: 0.9 },
+                { k: 'noise', at: 0, type: 'bandpass', f: 5000, q: 0.8, attack: 0.0002, decay: 0.003, gain: 0.45 },
+                { k: 'noise', at: 0.0003, type: 'bandpass', f: 1800, q: 0.7, attack: 0.0003, decay: 0.004, gain: 0.6 },
+                { k: 'noise', at: 0.0005, type: 'bandpass', f: 260, q: 0.8, attack: 0.001, decay: 0.012, gain: 1.1 },
+                { k: 'thump', at: 0.001, f0: 150, f1: 70, sweep: 0.015, decay: 0.03, gain: 0.3 },
+                { k: 'modes', at: 0.0003, attack: 0.0002, spread: 0.003, pitch: 0.03, modes: STEEL },
+                { k: 'noise', at: 0.12, type: 'bandpass', f: 2600, q: 1.5, attack: 0.0003, decay: 0.003, gain: 0.05 },
+                { k: 'modes', at: 0.12, modes: [[2100, 0.012, 0.02], [3400, 0.007, 0.012]] },
+                { k: 'noise', at: 0.31, type: 'bandpass', f: 2900, q: 1.5, attack: 0.0003, decay: 0.002, gain: 0.025 }
+            ],
+            ceil: 1.3,
+            echoes: [[0.21, 0.3, 1600]],
+            reverb: { rt60: 0.7, damp: 3000, mix: 0.25, hp: 300 }
+        },
+        // A soldier: a cloth snap and a meaty slap.
+        impactFlesh: {
+            layers: [
+                { k: 'noise', at: 0, type: 'highpass', f: 3000, q: 0.7, attack: 0.0002, decay: 0.0015, gain: 0.2 },
+                { k: 'noise', at: 0, type: 'bandpass', f: 700, q: 0.8, attack: 0.0005, decay: 0.009, gain: 1.0 },
+                { k: 'noise', at: 0.001, type: 'bandpass', f: 220, q: 0.8, attack: 0.001, decay: 0.025, gain: 1.6 },
+                { k: 'thump', at: 0.001, f0: 130, f1: 60, sweep: 0.02, decay: 0.04, gain: 0.35 }
+            ],
+            drive: 1.5, norm: 0.7, ...IMPACT_ROOM
+        },
+        // A training dummy: a padded thup with a hollow knock in it.
+        impactDummy: {
+            layers: [
+                { k: 'noise', at: 0, type: 'highpass', f: 2500, q: 0.7, attack: 0.0002, decay: 0.0012, gain: 0.3 },
+                { k: 'noise', at: 0, type: 'bandpass', f: 900, q: 0.9, attack: 0.0004, decay: 0.008, gain: 0.9 },
+                { k: 'modes', at: 0.0005, spread: 0.05, modes: [[310, 0.02, 0.12], [540, 0.012, 0.07]] },
+                { k: 'noise', at: 0.001, type: 'lowpass', f: 600, q: 0.7, attack: 0.002, decay: 0.022, gain: 1.0, order: 2 }
+            ],
+            drive: 1.4, norm: 0.6, ...IMPACT_ROOM
+        },
+        // A pop-up's board: a papery slap and the board's short boom.
+        impactBoard: {
+            layers: [
+                { k: 'noise', at: 0, type: 'highpass', f: 2500, q: 0.7, attack: 0.0002, decay: 0.0012, gain: 0.4 },
+                { k: 'noise', at: 0, type: 'bandpass', f: 1600, q: 0.8, attack: 0.0003, decay: 0.006, gain: 0.9 },
+                { k: 'modes', at: 0.0005, spread: 0.05, modes: [[420, 0.018, 0.12], [1050, 0.01, 0.06]] },
+                { k: 'noise', at: 0.001, type: 'lowpass', f: 700, q: 0.7, attack: 0.002, decay: 0.016, gain: 0.7, order: 2 }
+            ],
+            drive: 1.4, norm: 0.6, ...IMPACT_ROOM
+        },
+        // Wood: a crack, the planks' hollow knock, splinters after.
+        impactWood: {
+            layers: [
+                { k: 'noise', at: 0, type: 'highpass', f: 3000, q: 0.7, attack: 0.0002, decay: 0.0015, gain: 0.5 },
+                { k: 'noise', at: 0, type: 'bandpass', f: 1800, q: 0.9, attack: 0.0003, decay: 0.005, gain: 0.9 },
+                { k: 'modes', at: 0.0005, spread: 0.04, modes: [[260, 0.028, 0.14], [610, 0.018, 0.1], [1150, 0.01, 0.06]] },
+                { k: 'noise', at: 0.001, type: 'bandpass', f: 450, q: 0.8, attack: 0.001, decay: 0.014, gain: 1.1 },
+                { k: 'noise', at: 0.012, type: 'bandpass', f: 3500, q: 1.2, attack: 0.0005, decay: 0.004, gain: 0.15 },
+                { k: 'noise', at: 0.03, type: 'bandpass', f: 2600, q: 1.2, attack: 0.0005, decay: 0.003, gain: 0.08 }
+            ],
+            drive: 1.5, norm: 0.7, ...IMPACT_ROOM
+        },
+        // Concrete: a hard crack, a dull knock, grit pattering down.
+        impactConcrete: {
+            layers: [
+                { k: 'noise', at: 0, type: 'highpass', f: 2000, q: 0.7, attack: 0.0001, decay: 0.0012, gain: 0.9 },
+                { k: 'noise', at: 0, type: 'bandpass', f: 3200, q: 0.8, attack: 0.0002, decay: 0.005, gain: 0.8 },
+                { k: 'noise', at: 0.0005, type: 'bandpass', f: 900, q: 0.8, attack: 0.0005, decay: 0.008, gain: 0.9 },
+                { k: 'noise', at: 0.001, type: 'lowpass', f: 300, q: 0.7, attack: 0.002, decay: 0.015, gain: 0.7, order: 2 },
+                { k: 'noise', at: 0.01, type: 'highpass', f: 3500, q: 0.7, attack: 0.01, decay: 0.05, gain: 0.04 },
+                { k: 'noise', at: 0.018, type: 'bandpass', f: 4500, q: 1.5, attack: 0.0003, decay: 0.002, gain: 0.12 },
+                { k: 'noise', at: 0.04, type: 'bandpass', f: 3800, q: 1.5, attack: 0.0003, decay: 0.0018, gain: 0.08 },
+                { k: 'noise', at: 0.065, type: 'bandpass', f: 5200, q: 1.5, attack: 0.0003, decay: 0.0015, gain: 0.07 }
+            ],
+            drive: 1.6, norm: 0.7, ...IMPACT_ROOM
+        },
+        // Dirt and the berm: a thud and a spray of sand.
+        impactDirt: {
+            layers: [
+                { k: 'noise', at: 0, type: 'bandpass', f: 1600, q: 0.7, attack: 0.0005, decay: 0.004, gain: 0.6 },
+                { k: 'noise', at: 0, type: 'lowpass', f: 380, q: 0.7, attack: 0.002, decay: 0.025, gain: 1.4, order: 2 },
+                { k: 'thump', at: 0.001, f0: 110, f1: 55, sweep: 0.02, decay: 0.03, gain: 0.25 },
+                { k: 'noise', at: 0.004, type: 'bandpass', f: 2800, q: 0.6, attack: 0.008, decay: 0.035, gain: 0.25 }
+            ],
+            drive: 1.3, norm: 0.55, ...IMPACT_ROOM
+        },
+        // The indoor range's acoustic ceiling and baffles: a soft, dead thud.
+        impactSoft: {
+            layers: [
+                { k: 'noise', at: 0, type: 'bandpass', f: 1100, q: 0.7, attack: 0.0006, decay: 0.004, gain: 0.5 },
+                { k: 'noise', at: 0, type: 'lowpass', f: 450, q: 0.7, attack: 0.002, decay: 0.018, gain: 1.2, order: 2 }
+            ],
+            drive: 1.2, norm: 0.45, ...IMPACT_ROOM
+        },
+
         // Outdoors like the rifles: two faint far echoes and a short tail.
         g17Shot: {
             layers: G17_OUT_LAYERS, drive: 2.2, norm: 3,
@@ -944,7 +1112,7 @@ const SfxSynth = (() => {
     const env = (t, attack, decay) => (t < attack ? t / attack : Math.exp(-(t - attack) / decay));
 
     function layerLen(L) {
-        if (L.k === 'modes') return L.at + Math.max(...L.modes.map(m => m[1])) * 7 + 0.001;
+        if (L.k === 'modes') return L.at + (L.attack || 0.0003) + Math.max(...L.modes.map(m => m[1])) * 7 + 0.001;
         return L.at + envLen(L.attack || 0.001, L.decay);
     }
     function addNoise(out, L, sr, rnd, jit) {
@@ -955,10 +1123,13 @@ const SfxSynth = (() => {
         for (let p = 0; p < (L.order || 1); p++) filter(x, c);
         for (let i = 0; i < n && at + i < out.length; i++) out[at + i] += x[i] * env(i / sr, L.attack, L.decay) * L.gain;
     }
+    // Per take each mode's pitch moves by up to `spread` (a fraction, 0.02
+    // unless given) and, with `pitch`, the whole layer's by up to that.
     function addModes(out, L, sr, rnd, jit) {
-        const at = Math.round((L.at + jit) * sr), atk = 0.0003;
+        const at = Math.round((L.at + jit) * sr), atk = L.attack || 0.0003, sp = L.spread === undefined ? 0.02 : L.spread;
+        const pk = L.pitch ? 1 + (rnd() * 2 - 1) * L.pitch : 1;
         for (const [f0, decay, g] of L.modes) {
-            const f = f0 * (0.98 + rnd() * 0.04), ph = rnd() * Math.PI * 2, n = Math.ceil((atk + decay * 7) * sr), w = 2 * Math.PI * f / sr;
+            const f = f0 * pk * (1 + (rnd() * 2 - 1) * sp), ph = rnd() * Math.PI * 2, n = Math.ceil((atk + decay * 7) * sr), w = 2 * Math.PI * f / sr;
             for (let i = 0; i < n && at + i < out.length; i++) out[at + i] += Math.sin(ph + w * i) * env(i / sr, atk, decay) * g;
         }
     }

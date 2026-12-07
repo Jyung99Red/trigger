@@ -1,18 +1,20 @@
-// Player settings, kept in localStorage. Defaults come from gameConfig.settings.
+// Player settings, kept in localStorage. Defaults come from gameConfig.settings
+// (on a touch screen, with gameConfig.touch.settings over them).
 const Settings = (() => {
     const KEY = 'trigger.settings.v1';
     let values = null;
     const listeners = [];
 
+    const defaults = () => ({ ...gameConfig.settings, ...(Touch.on ? gameConfig.touch.settings : {}) });
     function load() {
-        values = { ...gameConfig.settings };
+        values = defaults();
         try { Object.assign(values, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (_) { /* storage blocked */ }
         return values;
     }
     function save() { try { localStorage.setItem(KEY, JSON.stringify(values)); } catch (_) { /* storage blocked */ } }
     function get(k) { if (!values) load(); return values[k]; }
     function set(k, v) { if (!values) load(); values[k] = v; save(); for (const f of listeners) f(k, v); }
-    function reset() { values = { ...gameConfig.settings }; save(); for (const k in values) for (const f of listeners) f(k, values[k]); }
+    function reset() { values = defaults(); save(); for (const k in values) for (const f of listeners) f(k, values[k]); }
     function onChange(f) { listeners.push(f); }
 
     // Attachments fitted at the mod bench ({ gunId: { slot: partId } }).

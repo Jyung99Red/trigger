@@ -43,11 +43,14 @@ const Targets = (() => {
 
     // A bullet landed on target `tg` in `zone`. Returns the hit event.
     // through: it came out of something first (a kill counts, but not
-    // another hit or head shot for the shot).
-    function hit(world, tg, zone, damage, point, dist, through = false) {
+    // another hit or head shot for the shot). dir: the bullet's way (unit).
+    // The blow (its damage, where and which way, also `blow` on the event)
+    // is kept on the target for its view (a plate swings away).
+    function hit(world, tg, zone, damage, point, dist, through = false, dir = null) {
         const now = world.time, st = world.stats;
-        const ev = { type: 'hit', target: tg.id, kind: tg.kind, zone, damage: 0, kill: false, point, dist, head: zone === 'head', through };
+        const ev = { type: 'hit', target: tg.id, kind: tg.kind, zone, damage: 0, kill: false, point, dist, head: zone === 'head', through, blow: damage };
         tg.hitSeq++; tg.lastZone = zone;
+        tg.lastBlow = damage; tg.lastPoint = point; tg.lastDir = dir || { x: 0, y: 0, z: -1 };
         if (!through) { st.hits++; if (zone === 'head') st.heads++; }
         if (tg.kind === 'dummy') {
             if (tg.firstHit < 0) { tg.firstHit = now; tg.hits = 0; }
