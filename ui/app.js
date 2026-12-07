@@ -96,7 +96,17 @@ const App = (() => {
         Input.clearAds();
     }
 
+    // The pixel ratio by the preset: the screen's, at most Q.pixelRatio, but
+    // raised on a small dense screen (a phone) until its short side draws
+    // Q.rows pixels; never past the screen's own. Again on every resize (a
+    // phone turned, full screen, another monitor).
+    let quality = null;
     function resize() {
+        if (quality) {
+            const dpr = window.devicePixelRatio || 1;
+            const short = Math.min(canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight);
+            view.renderer.setPixelRatio(Math.min(dpr, Math.max(quality.pixelRatio, quality.rows / Math.max(1, short))));
+        }
         view.resize();
         view.renderer.getDrawingBufferSize(bufSize);
         post.setSize(bufSize.x, bufSize.y);
@@ -105,12 +115,11 @@ const App = (() => {
     // Graphics preset (gameConfig.graphics.quality): resolution, MSAA, AO,
     // bloom and shadow map sizes.
     function applyQuality(name) {
-        const G = cfg.graphics, Q = G.quality[name] || G.quality.medium;
-        view.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, Q.pixelRatio));
+        const G = cfg.graphics, Q = quality = G.quality[name] || G.quality.medium;
         view.setShadowSize(Q.shadow);
         vm.setLighting({ shadow: Q.gunShadow });
         post.configure({
-            scale: Q.scale, samples: Q.samples,
+            samples: Q.samples,
             ao: Q.ao ? { ...G.ao, samples: Q.ao, half: Q.aoHalf } : null,
             bloom: Q.bloom ? G.bloom : null
         });

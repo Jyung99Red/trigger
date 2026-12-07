@@ -51,7 +51,10 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   `boxes` (props by `look`: car and cab, truck, sandbags, well, stall,
   crate, pole), orchard `trees`, the soldiers' lanes, `shadow` (the
   sun's shadow box there) and `scenery` drawn round it), `graphics` (sun, sky, fog, shadow box, AO, bloom, colour grade,
-  `indoor` lighting, the low/medium/high presets; `fx`: the muzzle flash's
+  `indoor` lighting, the low/medium/high presets (resolution: a cap on
+  the pixel ratio, raised on a small dense screen, a phone, until its
+  short side draws `rows` pixels; every preset keeps the sun's shadow,
+  the gun's own and AO); `fx`: the muzzle flash's
   colours, glow and light, `soldierFlash` (a soldier's: its size, and
   how near its light is used), muzzle smoke, and `impacts`, one recipe per
   surface (by `look`, else `mat`; `base` inherits one) of emitters, flash
@@ -193,7 +196,8 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   UVs, skinned or not, bump from the height, a `look` attribute mixing
   to a plain fabric), `sky.js` the sky shader and the environment
   map baked from it, `post.js` the frame: world and view model each into
-  a multisampled HDR target, then AO (world only), bloom, tone mapping
+  a multisampled HDR target (MSAA no more than the GPU takes for half
+  float, none if it takes none), then AO (world only), bloom, tone mapping
   and colour grading; `blend(k, look)` eases toward another look (AO
   radius and intensity, contrast, saturation, warmth, vignette), e.g. a
   close-up or the grey view while down; `compile` builds

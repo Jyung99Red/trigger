@@ -8,14 +8,16 @@ const Settings = (() => {
     const defaults = () => ({ ...gameConfig.settings, ...(Touch.on ? gameConfig.touch.settings : {}) });
     // Settings kept before version 2 hold the old defaults for aim and
     // sprint (hold) as if chosen, before version 3 the lean's: they give
-    // way to the new ones (toggle) once.
-    const VERSION = 3;
+    // way to the new ones (toggle) once. Before version 4 a touch screen
+    // started on low quality: it gives way to medium once.
+    const VERSION = 4;
     function load() {
         values = defaults();
         try {
             const kept = JSON.parse(localStorage.getItem(KEY) || '{}') || {};
             if ((kept._v || 1) < 2) { delete kept.adsMode; delete kept.sprintMode; }
             if ((kept._v || 1) < 3) delete kept.leanMode;
+            if ((kept._v || 1) < 4 && Touch.on) delete kept.quality;
             delete kept._v;
             Object.assign(values, kept);
         } catch (_) { /* storage blocked */ }

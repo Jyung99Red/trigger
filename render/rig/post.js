@@ -130,6 +130,13 @@ const Post = (() => {
         const o = { scale: 1, samples: 4, ao: null, bloom: null, grade: {}, ...opts };
         let bw = 1, bh = 1, W = 1, H = 1, built = '';
         let rtWorld = null, rtOver = null, rtAo = [], mips = [];
+        // The most MSAA samples the GPU takes for a half-float colour buffer:
+        // a mobile GPU may take fewer for float formats than MAX_SAMPLES, or
+        // none (then no MSAA rather than a broken target).
+        const maxSamples = (() => {
+            const gl = renderer.getContext();
+            try { const s = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES); return s && s.length ? s[0] : 0; } catch (_) { return 0; }
+        })();
 
         const tex1 = rgba => { const t = new THREE.DataTexture(new Uint8Array(rgba), 1, 1); t.needsUpdate = true; return t; };
         const white = tex1([255, 255, 255, 255]), black = tex1([0, 0, 0, 255]);
@@ -177,13 +184,14 @@ const Post = (() => {
         // (Re)build the targets when the size or the knobs that shape them change.
         function build() {
             W = Math.max(1, Math.round(bw * o.scale)); H = Math.max(1, Math.round(bh * o.scale));
-            const key = [W, H, o.samples, o.ao ? (o.ao.half ? 2 : 1) : 0, o.bloom ? o.bloom.levels || 6 : 0].join();
+            const samples = Math.min(o.samples, maxSamples);
+            const key = [W, H, samples, o.ao ? (o.ao.half ? 2 : 1) : 0, o.bloom ? o.bloom.levels || 6 : 0].join();
             if (key === built) return;
             built = key;
             disposeTargets();
             const depth = new THREE.DepthTexture(W, H); depth.type = THREE.FloatType;
-            rtWorld = new THREE.WebGLRenderTarget(W, H, { type: THREE.HalfFloatType, samples: o.samples, depthTexture: depth });
-            rtOver = new THREE.WebGLRenderTarget(W, H, { type: THREE.HalfFloatType, samples: o.samples, stencilBuffer: true });
+            rtWorld = new THREE.WebGLRenderTarget(W, H, { type: THREE.HalfFloatType, samples, depthTexture: depth });
+            rtOver = new THREE.WebGLRenderTarget(W, H, { type: THREE.HalfFloatType, samples, stencilBuffer: true });
             // Only the overlay's colour is read back; resolving a multisampled
             // depth-stencil buffer is very slow on Direct3D (ANGLE).
             rtOver.resolveDepthBuffer = false; rtOver.resolveStencilBuffer = false;

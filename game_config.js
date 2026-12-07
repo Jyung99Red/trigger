@@ -51,7 +51,7 @@ const gameConfig = {
     touch: {
         degPerPx: 0.16,
         stick: { radius: 58, zone: 0.42, home: [0.15, 0.68], dead: 0.12, sprint: 1.2, follow: 1.6 },
-        settings: { quality: 'low', fov: 90 }
+        settings: { fov: 90 }
     },
 
     // Picture: light, sky, post-processing. Colours are hex (sRGB); light
@@ -227,13 +227,17 @@ const gameConfig = {
                 }
             }
         },
-        // scale: render resolution; samples: MSAA; ao: AO samples (0 = off),
-        // aoHalf: AO at half resolution; shadow / gunShadow: map sizes (0 = off);
-        // pixelRatio: cap on the screen's pixel ratio.
+        // Resolution: the screen's pixel ratio, at most pixelRatio, but on a
+        // small dense screen (a phone) raised until its short side draws at
+        // least `rows` pixels (never past the screen's own); samples: MSAA;
+        // ao: AO samples (0 = off), aoHalf: AO at half resolution; shadow /
+        // gunShadow: map sizes (0 = off). Every preset keeps the light's
+        // basics, the sun's shadow, the gun's own and AO; low has them
+        // coarser and no bloom.
         quality: {
-            low: { scale: 0.85, samples: 0, ao: 0, aoHalf: true, bloom: false, shadow: 1024, gunShadow: 0, pixelRatio: 1 },
-            medium: { scale: 1, samples: 4, ao: 10, aoHalf: true, bloom: true, shadow: 2048, gunShadow: 1024, pixelRatio: 1.25 },
-            high: { scale: 1, samples: 4, ao: 16, aoHalf: false, bloom: true, shadow: 4096, gunShadow: 2048, pixelRatio: 2 }
+            low: { pixelRatio: 1, rows: 540, samples: 2, ao: 6, aoHalf: true, bloom: false, shadow: 2048, gunShadow: 512 },
+            medium: { pixelRatio: 1.25, rows: 720, samples: 4, ao: 10, aoHalf: true, bloom: true, shadow: 2048, gunShadow: 1024 },
+            high: { pixelRatio: 2, rows: 1080, samples: 4, ao: 16, aoHalf: false, bloom: true, shadow: 4096, gunShadow: 2048 }
         }
     },
 
