@@ -108,7 +108,7 @@ test('every sound renders finite, audible and the same for the same seed', () =>
 const shareOver = (x, f) => { const y = filtered(x, 'high', f); let a = 0, b = 0; for (let i = 0; i < x.length; i++) { a += y[i] * y[i]; b += x[i] * x[i]; } return a / b; };
 const firstMs = (x, ms) => x.slice(0, Math.round(ms * 48));
 
-test('hit feedback has weight but carries on a small speaker: low-mid body, a mid tock, little hiss; a kill is heavier', () => {
+test('hit feedback has weight but carries on a small speaker: low-mid body, a mid tock, little hiss; a head and a kill are heavier', () => {
     for (const name of ['hitBody', 'hitHead', 'hitKill']) {
         for (let seed = 1; seed <= cfg.audio.takes; seed++) {
             const x = firstMs(Syn.render(name, 48000, seed), 150);
@@ -120,6 +120,14 @@ test('hit feedback has weight but carries on a small speaker: low-mid body, a mi
     }
     const body = firstMs(Syn.render('hitBody', 48000, 1), 150), kill = firstMs(Syn.render('hitKill', 48000, 1), 150);
     assert.ok(1 - shareOver(kill, 250) > 1 - shareOver(body, 250), 'a kill has more low end');
+    // A head is a heavier thud, with no ring over it (the user heard the
+    // old one's helmet ring as iron).
+    const head = firstMs(Syn.render('hitHead', 48000, 1), 150);
+    assert.ok(1 - shareOver(head, 250) > 1 - shareOver(body, 250), 'a head has more low end');
+    for (let seed = 1; seed <= cfg.audio.takes; seed++) {
+        const s = shareOver(firstMs(Syn.render('hitHead', 48000, seed), 150), 1500);
+        assert.ok(s < 0.15, `hitHead take ${seed}: ${(s * 100).toFixed(0)}% over 1.5 kHz`);
+    }
 });
 
 test('a steel plate rings: a strike, many partials that beat, ringing on for over a second; the impacts are short', () => {

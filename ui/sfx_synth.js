@@ -206,18 +206,20 @@ const SfxSynth = (() => {
             ],
             drive: 1.8, norm: 0.75
         },
-        // A head: the same knock, tighter, and a dull ring as off a helmet
-        // shell (a few inharmonic partials under 5 kHz, gone in a tenth of
-        // a second), not a beep.
+        // A head: a heavier thud than the body's, one blow (2026-12-07: the
+        // user found the dull ring this had, as off a helmet, sounded like
+        // iron). A hard front, a lower knock near 900 Hz, a deep punch round
+        // 240 Hz and a falling thump held longer.
         hitHead: {
             layers: [
-                { k: 'noise', at: 0, type: 'highpass', f: 2500, q: 0.7, attack: 0.0002, decay: 0.001, gain: 0.3 },
-                { k: 'noise', at: 0, type: 'bandpass', f: 1400, q: 1.1, attack: 0.0003, decay: 0.004, gain: 0.9 },
-                { k: 'noise', at: 0.0005, type: 'bandpass', f: 380, q: 0.9, attack: 0.0008, decay: 0.012, gain: 1.8 },
-                { k: 'thump', at: 0.001, f0: 230, f1: 110, sweep: 0.01, decay: 0.016, gain: 0.35 },
-                { k: 'modes', at: 0.0005, attack: 0.0004, spread: 0.012, modes: [[1720, 0.045, 0.16], [2680, 0.032, 0.11], [3930, 0.02, 0.07], [5250, 0.012, 0.04], [1745, 0.04, 0.08]] }
+                { k: 'noise', at: 0, type: 'highpass', f: 2500, q: 0.7, attack: 0.0002, decay: 0.0012, gain: 0.26 },
+                { k: 'noise', at: 0, type: 'bandpass', f: 1900, q: 1, attack: 0.0003, decay: 0.003, gain: 0.4 },
+                { k: 'noise', at: 0, type: 'bandpass', f: 900, q: 1, attack: 0.0003, decay: 0.007, gain: 2.9 },
+                { k: 'noise', at: 0.0005, type: 'bandpass', f: 240, q: 0.9, attack: 0.0008, decay: 0.022, gain: 2.2 },
+                { k: 'thump', at: 0.001, f0: 170, f1: 70, sweep: 0.016, decay: 0.036, gain: 0.33 },
+                { k: 'noise', at: 0.002, type: 'lowpass', f: 500, q: 0.7, attack: 0.002, decay: 0.022, gain: 0.25, order: 2 }
             ],
-            drive: 1.6, norm: 0.85
+            drive: 1.7, norm: 0.85
         },
         // A kill: heavier and lower, with a second, softer knock after it.
         hitKill: {

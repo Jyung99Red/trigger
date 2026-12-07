@@ -304,7 +304,8 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   Node; the shots and foley of the pistol (G17), M4A1, AKM, MP5, M700
   and M870,
   modelled on reference clips, the hit feedback (`hitBody`, `hitHead`,
-  `hitKill`: a padded knock with weight, a dull ring for a head), the
+  `hitKill`: a padded knock with weight, a heavier thud for a head, no
+  ring), the
   impacts per material and `steelRing`, a modal plate (free circular
   plate modes, split pairs that beat), and indoor-hall rifle shots kept as an
   option, and suppressed shots for the G17, MP5, AKM, M4A1 and M700 (no

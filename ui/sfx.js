@@ -107,7 +107,10 @@ const Sfx = (() => {
     }
     function startWorker() {
         try {
-            worker = new Worker('ui/sfx_worker.js');
+            // With the page's query (a cache-buster), which the worker hands
+            // on to its scripts, so it never renders from an older synth.
+            const s = document.querySelector('script[src*="ui/sfx.js"]');
+            worker = new Worker('ui/sfx_worker.js' + (s ? new URL(s.src).search : ''));
             worker.onmessage = e => addTake(e.data.name, e.data);
             // No worker after all: the takes not yet back render here.
             worker.onerror = () => {
@@ -341,8 +344,8 @@ const Sfx = (() => {
     }
 
     // Hit feedback (the shooter's ears: no delay, dry): a knock with weight
-    // (rendered, ui/sfx_synth.js), a dull ring over it for a head, heavier
-    // on a kill.
+    // (rendered, ui/sfx_synth.js), a heavier thud for a head, heavier and
+    // doubled on a kill.
     function hitmark(zone, kill) {
         if (!ready()) return;
         const H = syn.hit || {};
