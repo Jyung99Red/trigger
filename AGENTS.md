@@ -239,10 +239,10 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   `touch.js`, the touch screen's controls (on by a coarse pointer, or
   `?touch=1` / `?touch=0`): a floating stick in the left part of the
   screen (pushed forward past its ring, a sprint), the rest dragged to
-  look (the fire button too while held), buttons for fire (and a small
-  left one), aim, crouch and lean (toggles), reload, jump, the last gun,
-  inspect, hold breath (scoped), the bench (in reach) and pause, the guns
-  by name; `apply` into the input, `takeLook` in CSS pixels, `sfx.js`
+  look (the fire button too while held), buttons for fire, aim and crouch
+  (toggles), reload, jump, inspect and hold breath (scoped) on the right,
+  lean left / right (toggles) and a small fire button on the left, the
+  bench (in reach) and pause, the guns by name (no last-gun button); `apply` into the input, `takeLook` in CSS pixels, `sfx.js`
   procedural sound (WebAudio; `play` takes a `rate` and a distance
   lowpass `lp`; hit feedback `hitmark`, impacts by material and the steel
   ring by size and blow, late by the speed of sound; in the

@@ -3,9 +3,10 @@
 // lands (pushed well past its ring forward, a sprint; it follows a thumb
 // that runs away); the rest of the screen is dragged to look, and so is
 // the fire button while it is held. Buttons: fire (right, and a smaller one
-// on the left), aim, crouch and lean left / right (toggles), reload, jump,
-// the last gun and the guns by name, inspect, hold breath (in a scope), the
-// mod bench (in reach of it) and pause. Input.read merges it (apply), App
+// on the left), aim and crouch (toggles), reload, jump, inspect, hold
+// breath (in a scope) on the right; lean left / right (toggles) on the
+// left, over its fire button; the guns by name, the mod bench (in reach of
+// it) and pause. Input.read merges it (apply), App
 // turns the view by takeLook (CSS pixels; gameConfig.touch.degPerPx).
 const Touch = (() => {
     // On by a coarse pointer that can touch; ?touch=1 / ?touch=0 force it.
@@ -26,14 +27,14 @@ const Touch = (() => {
     // The stick: its centre, the vector (-1..1 each way, y down) and whether pushed to a sprint.
     const stick = { id: -1, cx: 0, cy: 0, x: 0, y: 0, sprint: false };
     let fireN = 0, breath = false, ads = false, crouch = false, lean = 0;
-    const edge = { firePressed: false, jump: false, reload: false, swap: false, inspect: false, slot: -1 };
+    const edge = { firePressed: false, jump: false, reload: false, inspect: false, slot: -1 };
     let slotKey = '';
 
     // [name, label, class]
     const BUTTONS = [
         ['fire', '开火', 't-fire'], ['fire', '开火', 't-fire2'], ['ads', '开镜', 't-ads'], ['reload', '换弹', 't-reload'],
         ['jump', '跳', 't-jump'], ['crouch', '蹲', 't-crouch'], ['leanL', '左探', 't-leanl'], ['leanR', '右探', 't-leanr'],
-        ['swap', '上一把', 't-swap'], ['inspect', '检视', 't-inspect'], ['breath', '屏息', 't-breath'],
+        ['inspect', '检视', 't-inspect'], ['breath', '屏息', 't-breath'],
         ['bench', '改装台', 't-bench'], ['pause', 'Ⅱ', 't-pause']
     ];
 
@@ -134,7 +135,6 @@ const Touch = (() => {
             case 'leanR': lean = lean === 1 ? 0 : 1; break;
             case 'reload': edge.reload = true; el.classList.add('on'); break;
             case 'jump': edge.jump = true; el.classList.add('on'); break;
-            case 'swap': edge.swap = true; el.classList.add('on'); break;
             case 'inspect': edge.inspect = true; el.classList.add('on'); break;
             case 'breath': breath = true; el.classList.add('on'); break;
             case 'bench': handlers.onBench(); break;
@@ -177,7 +177,7 @@ const Touch = (() => {
         inp.ads = inp.ads || ads;
         inp.lean = lean || inp.lean;
         inp.fire = inp.fire || fireN > 0;
-        for (const k of ['firePressed', 'jump', 'reload', 'swap', 'inspect']) { inp[k] = inp[k] || edge[k]; edge[k] = false; }
+        for (const k of ['firePressed', 'jump', 'reload', 'inspect']) { inp[k] = inp[k] || edge[k]; edge[k] = false; }
         if (edge.slot >= 0) { inp.slot = edge.slot; edge.slot = -1; }
         return inp;
     }
