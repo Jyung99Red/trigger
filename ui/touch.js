@@ -5,7 +5,7 @@
 // the fire button while it is held. Buttons: fire (right, and a smaller one
 // on the left), aim and crouch (toggles), reload, jump, inspect, hold
 // breath (in a scope) on the right; lean left / right (toggles) on the
-// left, over its fire button; the guns by name, the mod bench (in reach of
+// left, over its fire button's upper corners; the guns by name, the mod bench (in reach of
 // it) and pause. Input.read merges it (apply), App
 // turns the view by takeLook (CSS pixels; gameConfig.touch.degPerPx).
 const Touch = (() => {

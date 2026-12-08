@@ -50,7 +50,7 @@ const gameConfig = {
     // defaults that differ on a touch screen.
     touch: {
         degPerPx: 0.16,
-        stick: { radius: 58, zone: 0.42, home: [0.15, 0.68], dead: 0.12, sprint: 1.2, follow: 1.6 },
+        stick: { radius: 58, zone: 0.42, home: [0.18, 0.70], dead: 0.12, sprint: 1.2, follow: 1.6 },
         settings: { fov: 90 }
     },
 
