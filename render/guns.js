@@ -61,9 +61,19 @@ const Guns = (() => {
             inspectA: { x: -0.08, y: 0.07, z: 0.1, pitch: 0.9, yaw: 0.3, roll: 1.425 },
             inspectA2: { x: -0.08, y: 0.07, z: 0.02, pitch: 0.9, yaw: 0.56, roll: 1.425 },
             inspectB: { x: -0.05, y: 0.08, z: 0.02, pitch: 0.15, yaw: 1.35, roll: 0.15 },
-            inspectB2: { x: -0.05, y: 0.075, z: 0.13, pitch: 0.08, yaw: 1.3, roll: 0.25 }
+            inspectB2: { x: -0.05, y: 0.075, z: 0.13, pitch: 0.08, yaw: 1.3, roll: 0.25 },
+            // First-person hands (render/rig/fp_arms.js): the left wraps the
+            // right on the grip, palm on its left side over the right's
+            // fingers; a magazine is held by its base.
+            hands: { L: {
+                gripL: { at: [-0.03, -0.03, 0.005], fingers: [0.1, -0.55, -0.83], palm: [1, 0, 0.1], wrist: 0.07, grip: { curl: [0.8, 0.85, 0.9, 0.95], thumb: 0.1, thumbIn: 0.15 }, touch: 0.034 },
+                magwell: { at: [0, -0.03, 0.005], fingers: [0.25, 0.1, -1], palm: [0, 1, 0], wrist: 0.07, grip: { curl: [0.55, 0.6, 0.66, 0.72], thumb: 0.4, thumbIn: 0.55 }, touch: 0.017 }
+            } }
         }
     };
+    // A vertical grip under the handguard: the left hand round it as the
+    // right is round the pistol grip.
+    const VGRIP = { L: { gripL: { at: [-0.028, -0.05, 0.005], fingers: [0, -0.3, -0.95], palm: [1, 0, 0], wrist: 0.075, grip: { curl: [0.72, 0.78, 0.84, 0.9], thumb: 0.55, thumbIn: 0.55 }, touch: 0.017 } } };
     const m = name => Materials.gun(name);
     const T = Materials.GUN_TILE;
     function anchor(parent, name, x, y, z) {
@@ -417,7 +427,7 @@ const Guns = (() => {
         // fit: what a mounted part needs to know (render/attachments.js): a
         // rifle's devices are wider than the barrel, a can goes on a QD hub.
         g.userData = { hip: [0.22, -0.215, -0.37], hipRot: [0.02, 0.03, -0.03], adsDist: EZ - sz,
-            style: STYLES.m4a1, fit: { muzzle: { r: 0.0093, dev: 0.0118, R: 0.019, L: 0.165, back: 0.022, qd: true }, optic: {} } };
+            style: vgrip ? { ...STYLES.m4a1, hands: VGRIP } : STYLES.m4a1, fit: { muzzle: { r: 0.0093, dev: 0.0118, R: 0.019, L: 0.165, back: 0.022, qd: true }, optic: {} } };
         return g;
     }
 
@@ -880,7 +890,7 @@ const Guns = (() => {
         anchor(g, 'mountUnder', 0, 0.034, -0.26);
         // fit: what a mounted part needs to know (render/attachments.js).
         g.userData = { hip: [0.2, -0.2, -0.34], hipRot: [0.02, 0.035, -0.03], adsDist: 0.2,
-            style: STYLES.mp5, fit: { muzzle: { r: 0.0086, crown: -0.4305, lugs: true }, optic: {} } };
+            style: vgrip ? { ...STYLES.mp5, hands: VGRIP } : STYLES.mp5, fit: { muzzle: { r: 0.0086, crown: -0.4305, lugs: true }, optic: {} } };
         return g;
     }
 

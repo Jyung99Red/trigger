@@ -196,3 +196,65 @@ test('body: running ahead, the chest leans forward and the shoulders swing again
     pose({ ads: 0, vz: 4 }, 120);
     assert.ok(lean() - still < 1.5, 'backward leans ' + (lean() - still).toFixed(1));
 });
+
+// ---- the first-person arms (render/rig/fp_arms.js) ----
+test('first-person arms: the sleeves are cut from the uniform clear of the torso and trousers', () => {
+    const sk = Humanoid.skeleton();
+    for (const side of Characters.SIDES) for (const s of ['L', 'R']) {
+        const { nodes, o } = Characters.layer(side, 'sleeve_' + s, 2);
+        const L = Humanoid.build(sk, nodes, o), P = s === 'L' ? 'Left' : 'Right', bones = new Set();
+        let verts = 0;
+        for (const p of L.parts) for (let v = 0; v < p.skinIndex.length / 4; v++) { bones.add(sk.order[p.skinIndex[v * 4]]); verts++; }
+        assert.ok(verts > 1000, `${side} ${s}: ${verts} vertices`);
+        assert.deepStrictEqual([...bones].sort(), [P + 'Arm', P + 'ForeArm'], `${side} ${s}: carried by ${[...bones]}`);
+    }
+});
+
+test('first-person arms: each wrist where its hand goes, turned as asked, a touching palm on the gun; out of reach the shoulder comes along', async () => {
+    global.THREE = global.THREE || await import('../vendor/three/three.module.min.js');
+    const FpArms = new Function(fs.readFileSync(path.join(__dirname, '..', 'render/rig/fp_arms.js'), 'utf8') + '\nreturn FpArms;')();
+    const sk = Humanoid.skeleton(), rig = Humanoid.rig(sk), arms = FpArms.create(rig, sk, {});
+    // The view: the camera at the origin looking down -z; a stand-in rifle
+    // (receiver and handguard, a pistol grip) at the hip.
+    const view = new THREE.Group(), gun = new THREE.Group();
+    view.add(arms.root, gun);
+    gun.add(new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.06, 0.8).translate(0, 0.01, -0.3)));
+    gun.add(new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.11, 0.04).translate(0, -0.06, 0.01)));
+    gun.position.set(0.22, -0.215, -0.37); gun.rotation.set(0.02, 0.03, -0.03);
+    const A = { gripR: [0, -0.005, 0.012], gripL: [0, 0.003, -0.262] };
+    const anchor = (n, out) => out.fromArray(A[n] || A.gripL);
+    const hold = (left, right) => {
+        view.updateMatrixWorld(true);
+        arms.update({ gun, anchor, pose: { left: { a: left, b: left, t: 0 }, right: { a: right, b: right, t: 0 }, ads: 0 }, style: {}, dt: 1 / 60 });
+        view.updateMatrixWorld(true);
+    };
+    hold('gripL', 'gripR');
+    const W = n => new THREE.Vector3().setFromMatrixPosition(rig.bones[n].matrixWorld);
+    const axis = (n, v) => new THREE.Vector3(...v).applyQuaternion(rig.bones[n].getWorldQuaternion(new THREE.Quaternion()));
+    const gq = gun.getWorldQuaternion(new THREE.Quaternion()), G = v => new THREE.Vector3(...v).applyQuaternion(gq);
+    const D = FpArms.DEFAULTS.hands;
+    for (const [s, name] of [['R', 'gripR'], ['L', 'gripL']]) {
+        const E = D[s][name], P = s === 'L' ? 'Left' : 'Right';
+        // Turned as the table says: fingers (y) and palm (z).
+        assert.ok(axis(P + 'Hand', [0, 1, 0]).angleTo(G(E.fingers).normalize()) < 0.05, s + ' fingers');
+        assert.ok(axis(P + 'Hand', [0, 0, 1]).dot(G(E.palm).normalize()) > 0.95, s + ' palm');
+        // The palm's middle (the wrist plus `wrist` along the fingers) lies
+        // `touch` off the gun's surface along the way it faces.
+        const palm = W(P + 'Hand').addScaledVector(axis(P + 'Hand', [0, 1, 0]), E.wrist);
+        const hit = new THREE.Raycaster(palm, axis(P + 'Hand', [0, 0, 1]), 0, 0.2).intersectObject(gun, true)[0];
+        assert.ok(hit && Math.abs(hit.distance - E.touch) < 0.003, `${s} palm ${hit && hit.distance.toFixed(4)} m off the gun`);
+    }
+    // Every bone of the arm stays its length; the shoulder the right eye's
+    // side of the camera, behind it, unless it had to come forward.
+    const len = (a, b) => W(a).distanceTo(W(b)), J = n => new THREE.Vector3(...sk.J[n]);
+    for (const P of ['Left', 'Right']) assert.ok(Math.abs(len(P + 'Arm', P + 'ForeArm') - J(P + 'Arm').distanceTo(J(P + 'ForeArm'))) < 1e-4);
+    assert.ok(W('RightArm').distanceTo(new THREE.Vector3(0.143, -0.239, 0.09)) < 0.002, 'right shoulder at rest ' + W('RightArm').toArray());
+    // The handguard far out: the left shoulder slides toward it, the wrist still on its mark.
+    A.gripL = [0, 0.003, -0.6];
+    hold('gripL', 'gripR');
+    const want = gun.localToWorld(new THREE.Vector3(...A.gripL)).y;
+    assert.ok(W('LeftArm').z < 0, 'shoulder forward ' + W('LeftArm').z.toFixed(3));
+    const reach = len('LeftArm', 'LeftHand'), max = J('LeftArm').distanceTo(J('LeftForeArm')) + J('LeftForeArm').distanceTo(J('LeftHand'));
+    assert.ok(reach < max && reach > 0.9 * max, 'arm out to ' + (reach / max).toFixed(2));
+    assert.ok(Math.abs(W('LeftHand').y - want) < 0.08, 'wrist by the handguard');
+});

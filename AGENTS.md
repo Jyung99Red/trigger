@@ -39,7 +39,9 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   distance, the view falling and greying), `soldiers` (health, respawn,
   `regen`, `push` (how fast bodies on one spot part), turn
   rate, each side's guns, hit zones, the patrol, the range's four, the
-  detail they are built at per quality, `anim` over BodyAnim's defaults),
+  detail they are built at per quality, `anim` over BodyAnim's defaults;
+  `arms`, the player's own in first person: their detail per quality,
+  `anim` over FpArms' defaults),
   `settings.map` (the map played, kept with the settings),
   the range layout (the outdoor
   lanes; `ground` patches, the concrete pad under the firing line; the
@@ -170,7 +172,8 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   and eases back from wherever it was cut; action
   poses settle through springs), `fps_camera.js` the camera (its `roll`
   is the lean; the view model follows it), `viewmodel.js` hands,
-  forearms, gun (built once per kind and set of parts), muzzle flash and cases in their own scene drawn over the world
+  forearms (rounded boxes until `setArms` gives it modelled ones, an
+  FpArms), gun (built once per kind and set of parts), muzzle flash and cases in their own scene drawn over the world
   (that scene is in world space: a rig follows the camera, so reflections
   and the sun stay put as you turn), `muzzle_flash.js` the flash: a
   star end on, flames along the bore and out of side ports, a glow,
@@ -205,6 +208,16 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   `compileAsync` the same and the passes' own, in the background where
   the browser links in parallel (KHR_parallel_shader_compile), a promise;
   `compileFor(objects, scene, camera)` objects not drawn yet.
+  `fp_arms.js` first-person arms from a Humanoid rig wearing only
+  sleeves and gloves (Characters.arms): the root faces ahead with the
+  right eye at the camera; each hand goes where the WeaponAnim pose puts
+  it (between two anchors), turned and closed by a table per anchor
+  (`hands`: the palm's middle, the way the fingers point and the palm
+  faces, the grip; `touch` brings a palm onto the gun, found once per gun
+  by a ray; a gun's `style.hands` overrides), the trigger finger along the
+  guard, on the trigger aimed or just after a shot, pulled on `fire`; the
+  arm by two-bone IK from its shoulder (slid toward a hand out of reach),
+  the forearm taking a share of the hand's twist.
   `sdf.js` signed-distance shapes (spheres, round cones, ellipsoids,
   rounded boxes and extruded outlines, both bendable, planes and slabs)
   in groups that blend, carve, intersect, grow (`offset`), hollow
@@ -262,9 +275,11 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   headgear to the head; `layer(side, name)` one layer for
   `Humanoid.build`, `make(side, { pool, wait })` builds them all (in
   workers about 6 s for both; the materials and meshes on the page wait
-  for `wait`); each hand is three meshes: palm (with the glove's
+  for `wait`; `names` and a `res` per layer build part of one); each hand is three meshes: palm (with the glove's
   cuff), fingers, thumb, `instance(made)` another soldier wearing the
-  same meshes, `soldiers_view.js` the soldiers in the world: both sides
+  same meshes, `arms(side, o)` the first-person arms alone: the sleeves
+  (`sleeve_L` / `_R`, the uniform clipped off near the shoulder, carried
+  by the arm bones only) and the gloves, `soldiers_view.js` the soldiers in the world: both sides
   built once in workers at `soldiers.res` (per quality preset) and
   shared (the workers start with the game, the page's part after its
   first frame; they show once their shaders are compiled, `warm`),
@@ -273,7 +288,9 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   events (a shot's kick), `shot(id, look)` its muzzle flash (each
   soldier one MuzzleFlash in the world, kept by id, its light taken out
   so the world's shaders keep their light count) and where its muzzle
-  is, `reset` (another map), `guns.js` the six gun models at
+  is, `reset` (another map); it builds the player's side's first-person
+  arms first in the same workers (`arms(side)` once made, another side's
+  started when asked for), `guns.js` the six gun models at
   real size with their anchors (`kit()` builds a gun from parts:
   extrusions, lathes, knurling, rails, merged into one mesh per material;
   `o.warp` bends a shape, palm swells or a slant brake; the AKM's line of
@@ -287,7 +304,9 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   bolt, the M870 a ghost-ring sight and its bolt in the ejection port,
   riding on the pump; every gun is split into named part
   groups, receiver, barrel, sights, mag and so on, with `mount*` anchors
-  for attachments; `make(kind, parts)` builds the parts that
+  for attachments; a style's `hands` gives the first-person hands their
+  own holds (the pistol's support hand round the right, a vertical
+  grip's); `make(kind, parts)` builds the parts that
   replace a gun's own, a longer mag, another stock, the MP5's railed
   handguard with a vertical grip, the M4A1's grip on its bottom rail and
   its M68 (the back-up sights folding down under any optic), the AKM's
@@ -383,7 +402,8 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   keeps the map), `app.js`
   (`start` in steps under the loading text: the range's textures, the
   effects and guns, then every shader compiled in the background and the
-  first frame drawn before the text goes; frame loop; on a touch screen
+  first frame drawn before the text goes; the player's first-person arms
+  handed to the view model once built and compiled, `updateArms`; frame loop; on a touch screen
   the start button plays without the
   pointer lock and the pause button pauses; events to effects (the shot: the flash, its light on the
   world, smoke from the muzzle as drawn; impacts), the foley clock:
@@ -434,7 +454,10 @@ two sides' soldiers (in the game they patrol lane 4 of the range).
   three parts, and the third-person body with three.js imported into
   Node: wrists on the grips, butt at the shoulder, eye on the sight line,
   feet on the ground, kneeling, the fall, the lean's upper body with
-  the head in line, running's lean forward and shoulder swing).
+  the head in line, running's lean forward and shoulder swing; the
+  first-person arms: sleeves clear of the torso, hands turned as their
+  table says with the palms on the gun, a shoulder coming forward to a
+  far handguard).
 - `ref/` local reference clips for animation and sound (git-ignored, not
   shipped); `ref/README.md` has the source video's path, the times found
   in it and what was measured.
@@ -458,6 +481,7 @@ in the address for the touch controls on a desktop),
 at one frame; `freeze(false)` resumes), `App.debug.fx` (the effects; `live`
 counts the particles),
 `App.debug.vm.placement` (tune a gun's hip/ADS placement live),
+`App.debug.vm.arms` (the first-person arms, null until built),
 `App.debug.post.targets` (the post-processing targets, to inspect a pass),
 `App.debug.map('village')` (another map, as the menu),
 `App.debug.openBench()`, `App.debug.fit('optic', 'holo')` (on the gun on

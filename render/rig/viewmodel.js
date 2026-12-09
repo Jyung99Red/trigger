@@ -30,6 +30,9 @@
 //     magazines and rounds
 // Options: makeGun, fov, adsFov, sleeveMat, gloveMat, flash (MuzzleFlash
 //   options), pouch, pouchR [x,y,z] (view space).
+// The hands and forearms are plain rounded boxes until setArms(arms) gives
+// it modelled ones (FpArms: their root, update(ctx), fire()), posed onto
+// the gun each frame in their place; setArms(null) brings the boxes back.
 // Draw it with post.render(..., vm.scene, vm.camera) or renderer.render().
 const Viewmodel = (() => {
     function create(opts = {}) {
@@ -58,6 +61,13 @@ const Viewmodel = (() => {
             return { fore, cuff, hand };
         };
         const arms = { L: mkArm(), R: mkArm() };
+        let fpArms = null;
+        function setArms(a) {
+            if (fpArms) rig.remove(fpArms.root);
+            fpArms = a;
+            if (a) rig.add(a.root);
+            for (const s of ['L', 'R']) for (const k in arms[s]) arms[s][k].visible = !a;
+        }
 
         // Ejected cases (world space: they keep the rig's speed and fall).
         const shellGeo = new THREE.CylinderGeometry(0.0045, 0.0045, 0.022, 8); shellGeo.rotateX(Math.PI / 2);
@@ -235,8 +245,11 @@ const Viewmodel = (() => {
             gun.localToWorld(handLocal(pose.right, hr)); gun.localToWorld(handLocal(pose.left, hl));
             elbowR.copy(hr).add(v1.set(0.07, -0.22, 0.2).applyQuaternion(rig.quaternion));
             elbowL.copy(hl).add(v1.set(-0.1, -0.24, 0.16).applyQuaternion(rig.quaternion));
-            placeArm(arms.R, handLocal(pose.right, hr), elbowR);
-            placeArm(arms.L, handLocal(pose.left, hl), elbowL);
+            if (fpArms) fpArms.update({ gun, anchor, pose, style, dt });
+            else {
+                placeArm(arms.R, handLocal(pose.right, hr), elbowR);
+                placeArm(arms.L, handLocal(pose.left, hl), elbowL);
+            }
 
             flash.update(dt, anchors.muzzle, camera, rigVel);
 
@@ -253,6 +266,7 @@ const Viewmodel = (() => {
         // A shot: the flash as `look` (MuzzleFlash.fire) and a case out of the port.
         function fire(ads, look) {
             flash.fire(look, ads);
+            if (fpArms) fpArms.fire();
             if (gun && !gun.userData.manualEject) eject();
         }
         // A case out of the ejection port (by itself for a bolt action or a pump).
@@ -285,7 +299,8 @@ const Viewmodel = (() => {
             return out.set(0, 0, -1).applyQuaternion(anchors.muzzle.getWorldQuaternion(q));
         }
         return {
-            scene, camera, setWeapon, setLighting, update, fire, eject, muzzleNdc, muzzleDir,
+            scene, camera, setWeapon, setLighting, setArms, update, fire, eject, muzzleNdc, muzzleDir,
+            get arms() { return fpArms; },
             // The gun's WeaponAnim overrides (userData.style), and its userData.
             get style() { return style; },
             get data() { return gun ? gun.userData : {}; },

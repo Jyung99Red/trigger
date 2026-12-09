@@ -11,7 +11,9 @@
 //   Characters.make(side, { res, pool, wait }) -> Promise { root, rig, side, stats }
 //   (res: 1 full detail, 2 half; pool: Humanoid.pool, to build the layers
 //   in workers; wait: a promise the work on the page waits for). Characters.layer(side, name) one layer for Humanoid.build,
-//   Characters.layerNames(side), Characters.SIDES.
+//   Characters.layerNames(side), Characters.SIDES. Characters.arms(side, o)
+//   the first-person arms: sleeves (the uniform cut off near the shoulder)
+//   and gloves alone, Characters.ARMS their layers.
 // Every piece is shaped from signed-distance primitives laid over the
 // anatomy, so it fits the body; cloth is skinned to the bones under it,
 // helmet and headgear to the head. Each hand is three meshes: palm (with
@@ -75,6 +77,9 @@ const Characters = (() => {
         return base;
     };
     const HEAD = { west: ['helmet', 'headset', 'glasses'], east: ['helmet'] };
+    // The first-person arms: the sleeves cut |x| this far out (rest, the
+    // shoulder joint is at 0.175), and the gloves.
+    const SLEEVE_CUT = 0.23, ARMS = ['sleeve_L', 'sleeve_R', 'hand_L', 'hand_R'];
     const same = keys => { const o = {}; for (const k of keys) o[k] = k; return o; };
     // A side's layer names, the slowest first (so workers start on them).
     const layerNames = side => ['uniform', 'vest', 'boots', 'hand_L', 'hand_R', ...HEAD[side], ...(side === 'east' ? ['balaclava'] : []),
@@ -98,6 +103,15 @@ const Characters = (() => {
                 // Shirt and trousers in one cloth, sleeves and legs blended in.
                 return out(uniform(sk, A, W), { res: 0.005 * q, lipschitz: 1.4, materials: { cloth: 'uniform' }, mat: 'cloth', weights: { soft: 0.02 },
                     look: W ? torsoLook : null });
+            case 'sleeve_L': case 'sleeve_R': {
+                // One sleeve of the uniform alone, for the first-person arms:
+                // the same cloth cut off a little out from the shoulder and
+                // above the hip (nothing of the torso or the trousers).
+                const x = SLEEVE_CUT * (s === 'L' ? 1 : -1);
+                const clip = s === 'L' ? [[x, 0.95, -0.3], [1, 1.7, 0.3]] : [[-1, 0.95, -0.3], [x, 1.7, 0.3]];
+                return out(uniform(sk, A, W), { res: 0.005 * q, lipschitz: 1.4, clip, materials: { cloth: 'uniform' }, mat: 'cloth', weights: { soft: 0.02 },
+                    look: W ? torsoLook : null });
+            }
             case 'boots':
                 return out(boots(sk, A), { res: 0.0032 * q, materials: { upper: 'boot', sole: 'sole' }, mat: 'upper', weights: { soft: 0.012 } });
             case 'hand_L': case 'hand_R': {
@@ -132,39 +146,47 @@ const Characters = (() => {
     // A soldier: resolves to { root, rig, side, stats }. Its layers are built
     // by o.pool (Humanoid.pool, loading sdf.js, humanoid.js and this file)
     // when given, else here one by one, yielding to the page between them.
-    // o.res: 1 full detail, 2 half.
+    // o.res: 1 full detail, 2 half (a number, or by layer name with `other`
+    // for the rest); o.names: the layers (all a soldier's by default; ARMS
+    // for the first-person arms, Characters.arms).
     async function make(side, o = {}) {
-        const t0 = performance.now(), q = o.res || 1;
+        const t0 = performance.now(), names = o.names || layerNames(side);
+        const qOf = name => typeof o.res === 'object' ? o.res[name] || o.res.other || 1 : o.res || 1;
         // The layers start in the workers at once; the work on this thread
         // (materials, meshes) waits for o.wait if given (the game's first
         // frame), each side in a task of its own.
-        const jobs = o.pool ? layerNames(side).map(name => o.pool.run('Characters', [side, name, q])) : null;
+        const jobs = o.pool ? names.map(name => o.pool.run('Characters', [side, name, qOf(name)])) : null;
         // (A worker's error is taken up below, not while waiting.)
         if (jobs) for (const j of jobs) j.catch(() => {});
         if (o.wait) { await o.wait; await new Promise(r => setTimeout(r, 0)); }
         const { sk, A, J } = body(), rig = Humanoid.rig(sk), M = materials(side);
-        eyes(rig, A, J);
+        if (!o.names) eyes(rig, A, J);
         const place = (name, L, keys) => {
             const mats = {};
             for (const k in keys) mats[k] = M[keys[k]];
             rig.add(name, L, mats);
         };
         if (jobs) {
-            await Promise.all(layerNames(side).map((name, i) => jobs[i].then(L => place(name, L, L.materials))));
+            await Promise.all(names.map((name, i) => jobs[i].then(L => place(name, L, L.materials))));
         } else {
-            for (const name of layerNames(side)) {
+            for (const name of names) {
                 await new Promise(r => setTimeout(r, 0));
-                const { nodes, o: lo } = layer(side, name, q);
+                const { nodes, o: lo } = layer(side, name, qOf(name));
                 place(name, Humanoid.build(sk, nodes, lo), lo.materials);
             }
         }
         // Meshes in a fixed order, however the layers came in.
-        const order = layerNames(side);
-        rig.root.children.sort((a, b) => (order.indexOf(a.userData.layer) + 1 || 99) - (order.indexOf(b.userData.layer) + 1 || 99));
+        rig.root.children.sort((a, b) => (names.indexOf(a.userData.layer) + 1 || 99) - (names.indexOf(b.userData.layer) + 1 || 99));
         rig.stats.ms = performance.now() - t0;
-        rig.root.name = 'soldier_' + side;
+        rig.root.name = (o.names ? 'arms_' : 'soldier_') + side;
         return { root: rig.root, rig, side, stats: rig.stats, sk };
     }
+    // A side's first-person arms: the sleeves and gloves alone (o as make's,
+    // o.res by layer: { sleeve, hand }), on a skeleton of their own.
+    const arms = (side, o = {}) => {
+        const r = o.res || {};
+        return make(side, { ...o, names: ARMS, res: { sleeve_L: r.sleeve, sleeve_R: r.sleeve, hand_L: r.hand, hand_R: r.hand } });
+    };
     // Another of a made soldier: its own skeleton, the same meshes.
     function instance(c) {
         const r = Humanoid.rig(c.sk, c.rig);
@@ -557,5 +579,5 @@ const Characters = (() => {
         };
     }
 
-    return { make, instance, layer, layerNames, SIDES: ['west', 'east'] };
+    return { make, arms, instance, layer, layerNames, ARMS, SIDES: ['west', 'east'] };
 })();

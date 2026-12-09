@@ -875,7 +875,16 @@ const gameConfig = {
         // 2 half), and the body animation (render/rig/body_anim.js, over
         // its DEFAULTS).
         res: { low: 3, medium: 2, high: 1.5 },
-        anim: {}
+        anim: {},
+        // The player's own arms in first person (the user's, 2026-12-09):
+        // the sleeves and gloves of its side's soldier, built finer than
+        // the soldiers per quality preset (sleeve, hand: 1 the viewer's
+        // detail, 0.5 twice as fine), posed onto the gun (render/rig/fp_arms.js,
+        // `anim` over its DEFAULTS).
+        arms: {
+            res: { low: { sleeve: 1, hand: 1.4 }, medium: { sleeve: 0.7, hand: 1.15 }, high: { sleeve: 0.5, hand: 1 } },
+            anim: {}
+        }
     },
 
     // The soldiers' minds (core/ai.js), in the village. Distances in

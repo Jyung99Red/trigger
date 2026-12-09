@@ -38,11 +38,12 @@ const App = (() => {
         // The soldiers' detail by the quality chosen at start.
         soldiers = SoldiersView.create(view.scene, cfg, {
             res: cfg.soldiers.res[Settings.get('quality')] || cfg.soldiers.res.medium,
+            arms: cfg.soldiers.arms.res[Settings.get('quality')] || cfg.soldiers.arms.res.medium,
             wait: new Promise(r => { firstFrame = r; }),
             warm: objs => post.compileFor(objs, view.scene, view.camera),
             flash: G.fx.flash
         });
-        soldiers.build().catch(e => console.error('soldiers', e));
+        soldiers.build(world.me.side || 'west').catch(e => console.error('soldiers', e));
         await step('正在准备特效和枪械…');
         fx = Fx.create(view.scene, { fx: G.fx, sparkHdr: G.sparkHdr, tracerHdr: G.tracerHdr, surfaces: view.surfaces });
         anim = WeaponAnim.create();
@@ -79,6 +80,26 @@ const App = (() => {
         last = performance.now();
         tick(last);
         requestAnimationFrame(frame);
+    }
+
+    // The player's arms in first person: its side's sleeves and gloves once
+    // built and their shaders compiled in the background (the view model's
+    // plain boxes until then), again for the other side's on a map where the
+    // player is on it.
+    const fpArms = {};
+    let armsSide = null, armsBusy = false;
+    function updateArms() {
+        const side = world.me.side || 'west';
+        if (armsSide === side || armsBusy) return;
+        const made = soldiers.arms(side);
+        if (!made) return;
+        armsBusy = true;
+        const a = fpArms[side] || (fpArms[side] = FpArms.create(made.rig, made.sk, cfg.soldiers.arms.anim));
+        post.compileFor([a.root], vm.scene, vm.camera).catch(e => console.error('arms warm', e)).then(() => {
+            armsBusy = false;
+            if ((world.me.side || 'west') !== side) return;
+            vm.setArms(a); armsSide = side;
+        });
     }
 
     // Another map: a new world on it (the guns' fitted parts kept), its view
@@ -253,6 +274,7 @@ const App = (() => {
         view.camera.updateMatrixWorld();
         view.update(world, dt);
         soldiers.update(world, dt, view.camera);
+        updateArms();
         // Indoors the gun's sun gives way to the lamps overhead, and the
         // sounds' outdoor tails to the room's reverb.
         const G = cfg.graphics, k = view.indoor, K = G.indoor.gunKey;

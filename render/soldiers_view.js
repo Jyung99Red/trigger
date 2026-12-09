@@ -5,13 +5,17 @@
 // built and their shaders compiled the soldiers are not drawn. Each soldier
 // has a muzzle flash of its own (MuzzleFlash, in the world: no light of its
 // own, so the world's shaders keep their light count), kept by id.
+// The first-person arms (Characters.arms, at o.arms' detail): the player's
+// side's built in the same workers, first; arms(side) once made (another
+// side's built when first asked for).
 const SoldiersView = (() => {
     // o: { res (1 full detail, 2 half, ...), wait (a promise the work on
     // the page waits for, the workers starting at once), warm (objects =>
     // a promise: compile their shaders in the background), flash (the
-    // muzzle flash's options, MuzzleFlash.create) }
+    // muzzle flash's options, MuzzleFlash.create), arms (the first-person
+    // arms' detail, Characters.arms' res) }
     function create(scene, cfg, o = {}) {
-        const S = cfg.soldiers, made = {}, units = new Map(), gunCache = {}, flashes = new Map();
+        const S = cfg.soldiers, made = {}, units = new Map(), gunCache = {}, flashes = new Map(), madeArms = {};
         let building = null, res = o.res || 2, pool = null, live = !o.warm, warming = false, glow = 1;
         const flashRoot = new THREE.Group(); scene.add(flashRoot);
         function flashOf(id) {
@@ -28,22 +32,35 @@ const SoldiersView = (() => {
 
         // The page's own query (a cache-buster) on the worker's scripts.
         const src = p => { const s = document.querySelector('script[src*="humanoid.js"]'); return p + (s ? new URL(s.src).search : ''); };
-        function build() {
+        const scripts = () => ['render/rig/sdf.js', 'render/rig/humanoid.js', 'render/characters.js'].map(src);
+        // A side's arms, in the given pool (else in workers of their own).
+        const armsJobs = {};
+        function buildArms(side, shared) {
+            if (armsJobs[side]) return armsJobs[side];
+            const t0 = performance.now(), p = shared || Humanoid.pool(scripts());
+            return (armsJobs[side] = Characters.arms(side, { pool: p, res: o.arms, wait: o.wait }).then(c => {
+                madeArms[side] = c;
+                stats.armsMs = Math.round(performance.now() - t0);
+            }).finally(() => { if (!shared && p) p.close(); }));
+        }
+        // side: the player's, whose arms are queued first.
+        function build(side = 'west') {
             if (building) return building;
-            pool = Humanoid.pool(['render/rig/sdf.js', 'render/rig/humanoid.js', 'render/characters.js'].map(src));
+            pool = Humanoid.pool(scripts());
             const t0 = performance.now();
+            const arms = buildArms(side, pool);
             building = Promise.all(Characters.SIDES.map(side => Characters.make(side, { pool, res, wait: o.wait }).then(c => {
                 made[side] = c;
                 // The shared meshes are never drawn themselves.
                 c.root.visible = false;
-            }))).then(() => {
+            })).concat(arms)).then(() => {
                 if (pool) pool.close();
                 pool = null;
                 stats.buildMs = Math.round(performance.now() - t0);
             });
             return building;
         }
-        const stats = { buildMs: 0, res };
+        const stats = { buildMs: 0, armsMs: 0, res };
 
         function gunFor(kind, parts) {
             const key = kind + JSON.stringify(parts || {});
@@ -138,6 +155,11 @@ const SoldiersView = (() => {
 
         return {
             build, update, event, shot, reset,
+            // A side's first-person arms ({ root, rig, sk }), once built.
+            arms: side => {
+                if (!madeArms[side] && building) buildArms(side).catch(e => console.error('arms', e));
+                return madeArms[side] || null;
+            },
             // The flashes' glow, x this (more with no bloom).
             set flashGlow(k) { glow = k; for (const f of flashes.values()) f.glowBoost = k; },
             get ready() { return live && Characters.SIDES.every(s => made[s]); },
